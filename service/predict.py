@@ -20,7 +20,7 @@ import os
 import joblib
 import pandas as pd
 
-from service.config import get
+from service.config import get, project_path
 
 logger = logging.getLogger(__name__)
 
@@ -87,9 +87,12 @@ def _load_from_file():
         os.path.join("service", "models", f"{CHAMPION_TAG}.pkl"),
     ]
     for path in candidates:
-        if path and os.path.isfile(path):
-            logger.info("Загружаем модель из файла: %s", path)
-            return _wrap_sklearn_model(joblib.load(path))
+        if not path:
+            continue
+        resolved = project_path(path)
+        if resolved.is_file():
+            logger.info("Загружаем модель из файла: %s", resolved)
+            return _wrap_sklearn_model(joblib.load(resolved))
     return None
 
 

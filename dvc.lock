@@ -28,3 +28,47 @@ stages:
       hash: md5
       md5: e7be9d8c6c9a14f69201042a92240f51
       size: 5474
+  train:
+    cmd: python train.py
+    deps:
+    - path: features/train_features.csv
+      hash: md5
+      md5: e7be9d8c6c9a14f69201042a92240f51
+      size: 5474
+    - path: service/config.py
+      hash: md5
+      md5: 7eeac89e9b5912bf212377ecd78f31c0
+      size: 1924
+    - path: train.py
+      hash: md5
+      md5: 19e6c7a926ba91a641cf671fc6c5c7ad
+      size: 16730
+    params:
+      params.yaml:
+        train:
+          model: ridge
+          alpha: 100
+          test_size: 0.2
+          random_state: 42
+          log_target: true
+          cv_folds: 5
+          experiment_name: domclick_price_regression
+          registered_model_name: HousePriceRidge
+          champion_alias: champion
+    outs:
+    - path: models/champion.pkl
+      hash: md5
+      md5: 2701044cd3ece1858c95a61c742a4716
+      size: 2365
+    - path: reports/metrics.json
+      hash: md5
+      md5: 96474a15f65610cc95b6a6158b0cd859
+      size: 574
+    - path: reports/predictions.csv
+      hash: md5
+      md5: beb834981dc12a08c2c0e4f81c0d310c
+      size: 1290
+    - path: reports/reference_stats.json
+      hash: md5
+      md5: 2596b967ae54cd2c9b059a98067e49ed
+      size: 1931
