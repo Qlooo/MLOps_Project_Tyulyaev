@@ -107,6 +107,30 @@ curl -X POST http://localhost:5500/api/numbers \
 * `lin_reg` — обученная Ridge-модель (локальный `models/champion.pkl`, затем MLflow Registry);
 * `mlflow_champion` — только MLflow Registry (алиас `champion`).
 
+## Воспроизведение пайплайна (DVC)
+
+Датасет и стадии подготовки живут под управлением DVC: в git попадают только
+`data.dvc`, `dvc.yaml` и `dvc.lock`, сами выгрузки и признаки — в кэш DVC.
+
+```bash
+dvc pull                 # получить версию данных из remote
+dvc repro                # пересчитать стадии, у которых изменились входы
+dvc status               # что устарело
+dvc remote list          # настроенные хранилища
+```
+
+Разовые команды без DVC:
+
+```bash
+python preprocess.py                 # data/ -> features/
+python preprocess.py --data-dir data --out-dir features
+```
+
+Параметры очистки данных (диапазоны площади, цены, этажности) вынесены в
+`params.yaml` — меняются без правки кода и фиксируются в `dvc.lock`.
+По умолчанию remote — локальный каталог `.dvcstore/`; для командной работы
+достаточно `dvc remote modify storage url s3://bucket/path`.
+
 ## Проверки
 
 ```bash
