@@ -1,0 +1,19 @@
+# Сервис и работа с данными
+flask
+flask-cors
+flask-httpauth
+python-dotenv
+pandas
+numpy
+scikit-learn
+joblib
+openpyxl
+
+# MLOps: версионирование данных и трекинг экспериментов
+dvc
+mlflow
+pyyaml
+
+# RAG-чат: Haystack + Ollama
+haystack-ai
+ollama-haystack

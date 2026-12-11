@@ -1,0 +1,130 @@
+# MLOps: сервис прогнозирования стоимости квартиры
+
+Учебный проект по дисциплине **MLOps** (преподаватель — А. И. Лабинцев).
+Задача: пройти полный цикл MLOps на одном сквозном кейсе — от дизайн-документа
+до работающего сервиса с версионированием данных, трекингом экспериментов,
+мониторингом, CI/CD и RAG-чатом по описаниям объявлений.
+
+Проект развивается по веткам: каждая тема курса — отдельная ветка и отдельный
+pull request в `main`. Ветки после мержа **не удаляются**.
+
+## Содержание курса и ветки
+
+| № | Тема семинара | Ветка | Что сделано |
+|---|---------------|-------|-------------|
+| 0 | Базовый сервис | `main` | Flask-сервис, Bearer-токен, форма прогноза, baseline-модель |
+| 1 | Разработка дизайн-документа | `design-doc` | Заполненный дизайн-документ: цель, данные, метрики, архитектура, риски |
+| 2 | Внедрение DVC | `dvc` | Пайплайн подготовки данных, версионирование датасета, локальный remote |
+| 3 | Внедрение MLflow | `mlflow` | Обучение Ridge-модели, трекинг экспериментов, Model Registry, alias `champion` |
+| 4 | Дашборд мониторинга, CI/CD GitHub Actions | `monitoring-ci-cd` | Метрики latency/error rate/drift, дашборд, `/metrics`, CI-пайплайн |
+| 5 | Чат Haystack + Ollama | `llm-chat` | RAG-чат по описаниям объявлений, оценка качества поиска |
+
+## Архитектура
+
+```mermaid
+flowchart LR
+    subgraph Данные
+        X[Выгрузки domclick .xlsx] --> P[preprocess.py]
+        P --> F[features/train_features.csv]
+    end
+    F --> T[train.py]
+    T -->|параметры, метрики, артефакты| M[(MLflow)]
+    T -->|champion.pkl| S
+    M -->|alias champion| S[Flask-сервис]
+    S --> W[Веб-форма и API]
+    S --> L[(prediction_logs.sqlite)]
+    L --> D[Дашборд мониторинга]
+    F -->|описания объявлений| R[(listings.db)]
+    R --> H[Haystack + Ollama]
+    H --> C[Чат /api/chat]
+```
+
+## Данные
+
+Датасет — выгрузки объявлений о продаже квартир с domclick.ru, собранные
+расширением Instant Data Scraper. Файлы `.xlsx` лежат в `data/` и
+версионируются DVC; в git попадает только метафайл `data.dvc`.
+
+Признаки модели:
+
+| Признак | Описание |
+|---------|----------|
+| `total_meters` | Общая площадь, м² |
+| `floors_count` | Этажность дома |
+| `rooms_1`, `rooms_2`, `rooms_3` | Индикаторы числа комнат (`rooms_3` — три и больше) |
+| `first_floor` | Первый этаж |
+| `last_floor` | Последний этаж |
+
+Целевая переменная — `price`, цена в рублях. Метрики качества: MAE, MAPE, RMSE, R².
+
+## Быстрый старт
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+
+cp .env.example .env             # Windows: copy .env.example .env
+# откройте .env и задайте APP_TOKEN
+```
+
+Запуск сервиса:
+
+```bash
+python service/app.py                      # модель из MODEL_NAME (.env)
+python service/app.py -m baseline_const    # без обучения модели
+python service/app.py --port 5500 --debug
+```
+
+Сервис откроется на <http://localhost:5500>. Веб-форма спрашивает токен доступа —
+это значение `APP_TOKEN` из `.env`.
+
+## API
+
+`POST /api/numbers` — прогноз цены. Заголовок `Authorization: Bearer <APP_TOKEN>`.
+
+```bash
+curl -X POST http://localhost:5500/api/numbers \
+  -H "Authorization: Bearer $APP_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"area": 56, "rooms": 2, "floor": 5, "total_floors": 9}'
+```
+
+```json
+{"status": "success", "data": 14250000}
+```
+
+Ошибки валидации возвращают `400` и текст причины в поле `data`,
+недоступная модель — `501`/`503`.
+
+`GET /health` — проверка живости: `{"status": "ok", "model": "lin_reg"}`.
+
+## Модели
+
+Модель выбирается аргументом `-m` или переменной `MODEL_NAME`:
+
+* `baseline_const` — константа 10 млн ₽, точка отсчёта для сравнения;
+* `lin_reg` — обученная Ridge-модель (локальный `models/champion.pkl`, затем MLflow Registry);
+* `mlflow_champion` — только MLflow Registry (алиас `champion`).
+
+## Проверки
+
+```bash
+ruff check .
+pytest
+```
+
+## Структура репозитория
+
+```
+service/          Flask-сервис: маршруты, конфигурация, модели, шаблоны
+tests/            pytest-тесты сервиса
+data/             исходные выгрузки (под управлением DVC)
+features/         подготовленные признаки и SQLite для RAG
+models/           сохранённые модели-чемпионы
+reports/          метрики, предикции, отчёты
+```
+
+## Лицензия
+
+MIT — см. [LICENSE](LICENSE).

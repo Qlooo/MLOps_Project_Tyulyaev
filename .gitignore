@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Логи и локальные базы
+*.log
+*.db
+*.sqlite3
+
+# Секреты и личная конфигурация
+.env
+
+# Данные и артефакты: версионируются DVC, а не git
+data/
+features/
+models/
+reports/
+
+# MLflow
+mlruns/
+mlartifacts/
+.mlflow/
+
+# Локальный DVC-remote
+.dvcstore/
+
+# Инструменты
+.pytest_cache/
+.ruff_cache/
