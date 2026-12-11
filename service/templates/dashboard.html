@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Мониторинг · Прогноз стоимости квартиры</title>
+    <style>
+        :root {
+            --bg: #f6f8fa;
+            --card: #ffffff;
+            --border: #d8dee4;
+            --text: #1f2328;
+            --muted: #59636e;
+            --accent: #1f6feb;
+            --ok: #1a7f37;
+            --warn: #9a6700;
+            --crit: #cf222e;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 28px 20px 48px;
+            background: var(--bg);
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        }
+        .wrap { max-width: 1080px; margin: 0 auto; }
+        header { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+        h1 { font-size: 22px; margin: 0 0 4px; }
+        .sub { color: var(--muted); font-size: 13px; }
+        .pill {
+            display: inline-block; padding: 3px 9px; border-radius: 999px;
+            font-size: 12px; font-weight: 600; background: #eaeef2; color: var(--muted);
+        }
+        .pill.ok { background: #dafbe1; color: var(--ok); }
+        .pill.warn { background: #fff8c5; color: var(--warn); }
+        .pill.crit { background: #ffebe9; color: var(--crit); }
+        .grid { display: grid; gap: 14px; margin-top: 18px; }
+        .cards { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+        .cols { grid-template-columns: 1.1fr 1fr; }
+        @media (max-width: 780px) { .cols { grid-template-columns: 1fr; } }
+        .card {
+            background: var(--card); border: 1px solid var(--border);
+            border-radius: 10px; padding: 16px 18px;
+        }
+        .label { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+        .value { font-size: 28px; font-weight: 650; margin-top: 6px; font-variant-numeric: tabular-nums; }
+        .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+        h2 { font-size: 15px; margin: 0 0 12px; }
+        .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid #eef1f4; font-size: 14px; }
+        .row:last-child { border-bottom: none; }
+        .bar { height: 6px; border-radius: 3px; background: #eaeef2; overflow: hidden; width: 120px; flex: none; }
+        .bar > span { display: block; height: 100%; background: var(--accent); }
+        .bar.warn > span { background: var(--warn); }
+        .bar.crit > span { background: var(--crit); }
+        table { width: 100%; border-collapse: collapse; font-size: 13px; }
+        th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eef1f4; }
+        th { color: var(--muted); font-weight: 600; font-size: 12px; }
+        td.num { font-variant-numeric: tabular-nums; }
+        .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
+        footer { margin-top: 22px; font-size: 12px; color: var(--muted); }
+        a { color: var(--accent); text-decoration: none; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <header>
+        <div>
+            <h1>Мониторинг сервиса</h1>
+            <div class="sub">Модель: <strong id="modelName">—</strong> · обновлено <span id="updatedAt">—</span></div>
+        </div>
+        <div>
+            <span class="pill" id="driftPill">дрейф: —</span>
+            <span class="pill" id="healthPill">uptime: —</span>
+        </div>
+    </header>
+
+    <div class="grid cards">
+        <div class="card">
+            <div class="label">Запросы</div>
+            <div class="value" id="requests">—</div>
+            <div class="hint">всего с запуска сервиса</div>
+        </div>
+        <div class="card">
+            <div class="label">Доля ошибок</div>
+            <div class="value" id="errorRate">—</div>
+            <div class="hint">ответы 5xx</div>
+        </div>
+        <div class="card">
+            <div class="label">Задержка p95</div>
+            <div class="value" id="latencyP95">—</div>
+            <div class="hint">цель &lt; 300 мс</div>
+        </div>
+        <div class="card">
+            <div class="label">Прогнозы за сутки</div>
+            <div class="value" id="predictions24h">—</div>
+            <div class="hint">из журнала прогнозов</div>
+        </div>
+    </div>
+
+    <div class="grid cols">
+        <div class="card">
+            <h2>Задержка запросов</h2>
+            <div class="row"><span>p50</span><span class="num" id="p50">—</span></div>
+            <div class="row"><span>p95</span><span class="num" id="p95">—</span></div>
+            <div class="row"><span>p99</span><span class="num" id="p99">—</span></div>
+            <div class="row"><span>средняя</span><span class="num" id="avg">—</span></div>
+            <div class="row"><span>максимум</span><span class="num" id="max">—</span></div>
+            <div class="hint" id="windowHint">—</div>
+        </div>
+
+        <div class="card">
+            <h2>Дрейф данных (PSI)</h2>
+            <div id="driftList"><div class="empty">Нет эталона: обучите модель (python train.py).</div></div>
+            <div class="hint" id="driftHint">—</div>
+        </div>
+    </div>
+
+    <div class="card" style="margin-top: 14px;">
+        <h2>Последние прогнозы</h2>
+        <table>
+            <thead>
+            <tr><th>Время</th><th>Площадь, м²</th><th>Комнат</th><th>Этаж</th><th>Цена, ₽</th><th>Мс</th></tr>
+            </thead>
+            <tbody id="recentTable">
+            <tr><td colspan="6" class="empty">Пока нет прогнозов.</td></tr>
+            </tbody>
+        </table>
+    </div>
+
+    <footer>
+        <a href="/">← к форме прогноза</a> · <a href="/metrics">/metrics</a> · данные обновляются каждые 5 секунд
+    </footer>
+</div>
+
+<script>
+    const fmtInt = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
+    const fmtMs = (value) => value == null ? '—' : (Math.round(value * 10) / 10) + ' мс';
+    const fmtPct = (value) => value == null ? '—' : (value * 100).toFixed(2) + '%';
+    const statusClass = (status) => status === 'critical' ? 'crit' : (status === 'warning' ? 'warn' : 'ok');
+    const statusLabel = { stable: 'стабильно', warning: 'умеренный сдвиг', critical: 'значимый сдвиг' };
+
+    function renderDrift(drift) {
+        const list = document.getElementById('driftList');
+        const hint = document.getElementById('driftHint');
+        if (!drift.available) {
+            list.innerHTML = '<div class="empty">Нет эталона: обучите модель (python train.py).</div>';
+            hint.textContent = drift.reason || '';
+            document.getElementById('driftPill').className = 'pill';
+            document.getElementById('driftPill').textContent = 'дрейф: н/д';
+            return;
+        }
+        const features = Object.entries(drift.features || {});
+        if (!features.length) {
+            list.innerHTML = '<div class="empty">Пока нет наблюдений: отправьте прогнозы.</div>';
+        } else {
+            list.innerHTML = features.map(([name, item]) => {
+                const width = Math.min(100, Math.round(item.psi / (drift.thresholds?.critical ?? 0.25) * 100));
+                return `<div class="row">
+                    <span>${name}</span>
+                    <span class="bar ${statusClass(item.status)}" title="PSI ${item.psi}"><span style="width:${width}%"></span></span>
+                    <span class="num">${item.psi.toFixed(3)}</span>
+                </div>`;
+            }).join('');
+        }
+        const pill = document.getElementById('driftPill');
+        pill.className = 'pill ' + statusClass(drift.status);
+        pill.textContent = 'дрейф: ' + (statusLabel[drift.status] || drift.status) + ' (PSI ' + drift.max_psi.toFixed(3) + ')';
+        hint.textContent = `Наблюдений в окне: ${drift.samples}. Порог предупреждения ${drift.thresholds?.warning ?? 0.1}, критический ${drift.thresholds?.critical ?? 0.25}.`;
+    }
+
+    function renderRecent(rows) {
+        const tbody = document.getElementById('recentTable');
+        if (!rows || !rows.length) {
+            tbody.innerHTML = '<tr><td colspan="6" class="empty">Пока нет прогнозов.</td></tr>';
+            return;
+        }
+        tbody.innerHTML = rows.map((row) => `<tr>
+            <td>${row.created_at || '—'}</td>
+            <td class="num">${row.area ?? '—'}</td>
+            <td class="num">${row.rooms ?? '—'}</td>
+            <td class="num">${row.floor ?? '—'}/${row.total_floors ?? '—'}</td>
+            <td class="num">${row.price == null ? '—' : fmtInt.format(row.price)}</td>
+            <td class="num">${row.duration_ms == null ? '—' : Math.round(row.duration_ms)}</td>
+        </tr>`).join('');
+    }
+
+    async function refresh() {
+        try {
+            const response = await fetch('/api/monitoring', { headers: { 'Accept': 'application/json' } });
+            const data = await response.json();
+            const service = data.service;
+
+            document.getElementById('modelName').textContent = data.model || '—';
+            document.getElementById('updatedAt').textContent = new Date().toLocaleTimeString('ru-RU');
+            document.getElementById('requests').textContent = fmtInt.format(service.requests_total);
+            document.getElementById('errorRate').textContent = fmtPct(service.error_rate);
+            document.getElementById('latencyP95').textContent = fmtMs(service.latency_ms.p95);
+            document.getElementById('predictions24h').textContent = fmtInt.format(data.predictions.last_24h);
+
+            document.getElementById('p50').textContent = fmtMs(service.latency_ms.p50);
+            document.getElementById('p95').textContent = fmtMs(service.latency_ms.p95);
+            document.getElementById('p99').textContent = fmtMs(service.latency_ms.p99);
+            document.getElementById('avg').textContent = fmtMs(service.latency_ms.avg);
+            document.getElementById('max').textContent = fmtMs(service.latency_ms.max);
+            document.getElementById('windowHint').textContent =
+                `Выборка: ${service.samples_in_window} из последних ${service.window} запросов.`;
+
+            const healthPill = document.getElementById('healthPill');
+            healthPill.textContent = 'uptime: ' + Math.round(service.uptime_seconds) + ' с';
+
+            renderDrift(data.drift);
+            renderRecent(data.recent);
+        } catch (error) {
+            console.error(error);
+            document.getElementById('updatedAt').textContent = 'нет связи с сервисом';
+        }
+    }
+
+    refresh();
+    setInterval(refresh, 5000);
+</script>
+</body>
+</html>

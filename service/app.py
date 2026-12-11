@@ -1,23 +1,30 @@
 """Flask-сервис прогнозирования стоимости квартиры.
 
 Маршруты:
-  * ``GET /``              — форма ввода параметров квартиры;
-  * ``POST /api/numbers``  — инференс модели (требует Bearer-токен);
-  * ``GET /health``        — проверка живости сервиса.
+  * ``GET /``                — форма ввода параметров квартиры;
+  * ``POST /api/numbers``    — инференс модели (требует Bearer-токен);
+  * ``GET /dashboard``       — дашборд мониторинга;
+  * ``GET /api/monitoring``  — метрики сервиса и дрейфа в JSON;
+  * ``GET /metrics``         — экспозиция метрик для Prometheus;
+  * ``GET /health``          — проверка живости сервиса.
 """
 from __future__ import annotations
 
 import argparse
+import sqlite3
+import time
 from logging.config import dictConfig
 
-from flask import Flask, render_template, request
+from flask import Flask, Response, g, render_template, request
 from flask_cors import CORS
 from flask_httpauth import HTTPTokenAuth
 
 try:  # импорт как пакета: `python -m service.app`, pytest, WSGI
+    from . import monitoring
     from . import predict as prediction_models
     from .config import PROJECT_ROOT, get
 except ImportError:  # запуск как скрипта: `python service/app.py`
+    import monitoring
     import predict as prediction_models
     from config import PROJECT_ROOT, get
 
@@ -66,9 +73,21 @@ def verify_token(token: str) -> str | None:
 
 MODEL_NAME = get("MODEL_NAME", "baseline_const")
 PORT = int(get("PORT", "5500"))
+PREDICTION_LOG_PATH = get("PREDICTION_LOG_PATH", "features/prediction_logs.db")
+REFERENCE_STATS_PATH = get("REFERENCE_STATS_PATH", "reports/reference_stats.json")
 
 app.config["model_name"] = MODEL_NAME
 app.config["predictor"] = None
+
+#: Счётчики запросов и перцентили задержки; живут в памяти процесса.
+metrics = monitoring.MetricsRegistry()
+#: PSI относительно эталонного распределения, которое сохранил train.py.
+drift_detector = monitoring.DriftDetector.from_file(REFERENCE_STATS_PATH)
+
+try:  # таблица журнала прогнозов создаётся один раз при старте
+    monitoring.init_prediction_log(PREDICTION_LOG_PATH)
+except sqlite3.Error:  # сервис должен подняться даже при проблемах с диском
+    app.logger.exception("Не удалось инициализировать журнал прогнозов")
 
 
 # ---------------------------------------------------------------------------
@@ -123,6 +142,24 @@ def get_active_predictor():
 
 
 # ---------------------------------------------------------------------------
+# Метрики HTTP-запросов
+# ---------------------------------------------------------------------------
+
+@app.before_request
+def start_request_timer():
+    g.request_started = time.perf_counter()
+
+
+@app.after_request
+def record_request_metrics(response: Response) -> Response:
+    """Учитывает длительность и статус каждого ответа (включая 404 и 500)."""
+    started = g.get("request_started")
+    if started is not None:
+        metrics.observe((time.perf_counter() - started) * 1000, response.status_code)
+    return response
+
+
+# ---------------------------------------------------------------------------
 # Маршруты
 # ---------------------------------------------------------------------------
 
@@ -161,8 +198,50 @@ def process_numbers():
         app.logger.error("Model is unavailable: %s", exc)
         return {"status": "error", "data": str(exc)}, 503
 
+    started = g.get("request_started")
+    duration_ms = round((time.perf_counter() - started) * 1000, 1) if started else None
+    drift_detector.add(features)
+    try:
+        monitoring.log_prediction(
+            PREDICTION_LOG_PATH,
+            area=features["total_meters"],
+            rooms=int(data["rooms"]),
+            floor=int(data["floor"]),
+            total_floors=features["floors_count"],
+            price=price,
+            duration_ms=duration_ms,
+            model=app.config["model_name"],
+        )
+    except sqlite3.Error:
+        app.logger.exception("Не удалось записать прогноз в журнал")
+
     app.logger.info("Prediction: %s | Features: %s", price, features)
     return {"status": "success", "data": price}
+
+
+@app.route("/dashboard")
+def dashboard():
+    """Дашборд мониторинга: метрики сервиса, дрейф и последние прогнозы."""
+    return render_template("dashboard.html")
+
+
+@app.route("/api/monitoring")
+def monitoring_data():
+    """Снимок всех метрик — источник данных для дашборда."""
+    return {
+        "service": metrics.snapshot(),
+        "drift": drift_detector.compute(),
+        "predictions": monitoring.prediction_totals(PREDICTION_LOG_PATH),
+        "recent": monitoring.recent_predictions(PREDICTION_LOG_PATH, limit=20),
+        "model": app.config["model_name"],
+    }
+
+
+@app.route("/metrics")
+def prometheus_metrics():
+    """Метрики в текстовом формате Prometheus для скрейпинга."""
+    body = monitoring.prometheus_text(metrics.snapshot(), drift_detector.compute())
+    return Response(body, mimetype="text/plain; version=0.0.4; charset=utf-8")
 
 
 # ---------------------------------------------------------------------------
