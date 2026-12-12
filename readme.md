@@ -262,15 +262,19 @@ pull request в `main` и состоит из двух job'ов:
 Ветка `llm-chat` добавляет ассистента, который отвечает про конкретные квартиры
 из выгрузок domclick: ищет похожие объявления векторным поиском и формулирует
 ответ по их текстам. Внешних API нет — всё работает на локальной Ollama.
+Эмбеддинги считаются заранее, при подготовке базы, поэтому первый вопрос не
+ждёт векторизации всех объявлений.
 
 ```
 data/*.xlsx ──extract_descriptions.py──▶ features/listings.db
-                                              │
-                       Haystack: OllamaDocumentEmbedder (nomic-embed-text)
-                                              │
-                              InMemoryDocumentStore ──retriever──▶ top-k
-                                              │
-                          OllamaChatGenerator (qwen3:8b) ──▶ /api/chat
+                                         ├─ listing_descriptions   (тексты и метаданные)
+                                         ├─ listing_embeddings     (векторы, sqlite-vec)
+                                         ├─ listing_embedding_state (хеши: что уже векторизовано)
+                                         └─ vector_index_meta       (модель и размерность)
+
+вопрос ──Haystack Pipeline──▶ OllamaTextEmbedder (nomic-embed-text)
+                          ──▶ SqliteVecRetriever (KNN по sqlite-vec, top-K)
+                          ──▶ OllamaChatGenerator (qwen3) ──▶ /api/chat
 ```
 
 Порядок запуска:
@@ -278,7 +282,7 @@ data/*.xlsx ──extract_descriptions.py──▶ features/listings.db
 ```bash
 ollama pull nomic-embed-text
 ollama pull qwen3:8b
-python extract_descriptions.py        # xlsx -> features/listings.db
+python extract_descriptions.py        # xlsx -> тексты + векторы в features/listings.db
 python service/app.py -m lin_reg      # чат на http://127.0.0.1:5500/
 ```
 
@@ -288,6 +292,17 @@ python service/app.py -m lin_reg      # чат на http://127.0.0.1:5500/
 Повторные карточки схлопываются по id, побеждает самое полное описание;
 запись идёт через `INSERT … ON CONFLICT(id) DO UPDATE`, поэтому повторный
 запуск безопасен.
+
+Затем каждое объявление («Адрес: … Метро: … Комнат: … Площадь: … Этаж: … Цена: …
+плюс текст описания») векторизуется моделью `nomic-embed-text` через Haystack
+`OllamaDocumentEmbedder` и попадает в виртуальную таблицу `vec0` расширения
+[sqlite-vec](https://github.com/asg017/sqlite-vec) с косинусным расстоянием
+(768 чисел на объявление). Векторная база — тот же файл SQLite, отдельного
+сервера не нужно. В таблице `listing_embedding_state` лежит хеш текста каждого
+объявления: повторный запуск векторизует только новые и изменённые карточки
+(80 объявлений ≈ 1,5 минуты на процессоре, без изменений — 1,5 секунды), а при
+смене модели эмбеддингов индекс пересобирается целиком. Флаг `--no-embed`
+сохраняет только тексты — так setup идёт дальше, если Ollama недоступна.
 
 `POST /api/chat` (тот же Bearer-токен, что и у прогноза):
 
@@ -299,9 +314,12 @@ curl -X POST http://127.0.0.1:5500/api/chat \
 ```
 
 Ответ: `answer`, список найденных `documents` (с ценой, адресом, ссылкой и
-оценкой близости), `latency_ms` и имя модели. Индекс строится лениво при первом
-запросе и живёт в памяти процесса; `llm_chat.refresh_index()` пересобирает его
-после новых выгрузок. Если Ollama не запущена или модель не скачана, сервис
+оценкой близости), `latency_ms` и имя модели. Поиск — это Haystack-пайплайн
+`OllamaTextEmbedder` → собственный компонент `SqliteVecRetriever`: на вопрос
+считается один эмбеддинг, sqlite-vec отдаёт top-K объявлений по KNN-запросу.
+Индекс в памяти не строится, поэтому поиск занимает десятки миллисекунд, а
+ответ ограничен работой самой LLM (на CPU около 35 с для `qwen3:1.7b`).
+Если Ollama не запущена, модели не скачаны или индекс не построен, сервис
 отвечает 503 с подсказкой, а прогноз цен продолжает работать.
 
 ### Оценка качества поиска

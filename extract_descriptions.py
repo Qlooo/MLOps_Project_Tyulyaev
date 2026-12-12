@@ -1,13 +1,24 @@
-"""Извлечение описаний объявлений domclick из выгрузок в SQLite.
+"""Извлечение описаний объявлений domclick и их векторизация для RAG-чата.
 
-Каждое объявление превращается в документ для RAG-чата: текст описания плюс
-метаданные (id, ссылка, адрес, метро, комнаты, площадь, этаж, цена). База
-перечитывается при старте чата и переиспользуется между запусками.
+Скрипт делает два шага:
+
+1. Читает Excel-выгрузки из ``data/`` и сохраняет каждое объявление (текст
+   описания плюс id, ссылка, адрес, метро, комнаты, площадь, этаж, цена)
+   в таблицу ``listing_descriptions`` базы ``features/listings.db``.
+2. Векторизует каждое объявление моделью эмбеддингов Ollama
+   (``nomic-embed-text``, Haystack ``OllamaDocumentEmbedder``) и сохраняет
+   векторы в векторную базу sqlite-vec в том же файле
+   (:mod:`service.vector_store`). Повторный запуск досчитывает только новые
+   и изменённые объявления.
+
+RAG-чат сервиса (``service/llm_chat.py``) при вопросе ищет top-K похожих
+объявлений в этой базе.
 
 Запуск::
 
     python extract_descriptions.py
     python extract_descriptions.py --data-dir data --db features/listings.db
+    python extract_descriptions.py --no-embed      # только тексты, без Ollama
 """
 from __future__ import annotations
 
@@ -16,10 +27,13 @@ import logging
 import re
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+
+from service import vector_store
 
 logger = logging.getLogger("extract_descriptions")
 
@@ -223,7 +237,7 @@ def save_listings(listings: list[dict], db_path: str | Path) -> int:
     path.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection:
         connection.executescript(SCHEMA)
         connection.executemany(
             """
@@ -257,8 +271,59 @@ def load_descriptions(db_path: str | Path) -> int:
     path = Path(db_path)
     if not path.exists():
         return 0
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection:
         return int(connection.execute("SELECT COUNT(*) FROM listing_descriptions").fetchone()[0])
+
+
+# ---------------------------------------------------------------------------
+# Векторизация
+# ---------------------------------------------------------------------------
+
+def read_documents(db_path: str | Path) -> list[tuple[str, str]]:
+    """Пары (id, текст документа) для всех объявлений базы."""
+    with closing(sqlite3.connect(Path(db_path))) as connection:
+        connection.row_factory = sqlite3.Row
+        rows = connection.execute("SELECT * FROM listing_descriptions ORDER BY id").fetchall()
+    return [(row["id"], vector_store.document_text(row)) for row in rows]
+
+
+def make_embedder(model: str, url: str, timeout: float, keep_alive: str | None) -> vector_store.Embedder:
+    """Эмбеддер на Haystack ``OllamaDocumentEmbedder``: тексты → векторы."""
+    from haystack import Document
+    from haystack_integrations.components.embedders.ollama import OllamaDocumentEmbedder
+
+    embedder = OllamaDocumentEmbedder(
+        model=model,
+        url=url,
+        timeout=timeout,
+        keep_alive=keep_alive,
+        progress_bar=False,
+    )
+
+    def embed(texts: list[str]) -> list[list[float]]:
+        result = embedder.run(documents=[Document(content=text) for text in texts])
+        return [document.embedding for document in result["documents"]]
+
+    return embed
+
+
+def build_vector_index(db_path: str | Path, embed: vector_store.Embedder, model: str) -> dict:
+    """Досчитывает эмбеддинги объявлений и сохраняет их в sqlite-vec."""
+    documents = read_documents(db_path)
+    done = 0
+
+    def embed_with_progress(texts: list[str]) -> list[list[float]]:
+        nonlocal done
+        vectors = embed(texts)
+        done += len(texts)
+        logger.info("  → векторизовано: %d", done)
+        return vectors
+
+    connection = vector_store.connect(db_path)
+    try:
+        return vector_store.index_documents(connection, documents, embed_with_progress, model)
+    finally:
+        connection.close()
 
 
 # ---------------------------------------------------------------------------
@@ -266,9 +331,16 @@ def load_descriptions(db_path: str | Path) -> int:
 # ---------------------------------------------------------------------------
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Извлечение описаний объявлений в SQLite")
+    parser = argparse.ArgumentParser(description="Извлечение описаний объявлений в SQLite и их векторизация")
     parser.add_argument("--data-dir", default="data", help="Каталог с Excel-выгрузками")
     parser.add_argument("--db", default=DEFAULT_DB_PATH, help="Путь к SQLite-базе")
+    parser.add_argument(
+        "--no-embed",
+        action="store_true",
+        help="Только тексты, без эмбеддингов: Ollama не нужна, чат заработает после запуска без флага",
+    )
+    parser.add_argument("--embed-model", help="Модель эмбеддингов Ollama (по умолчанию OLLAMA_EMBED_MODEL)")
+    parser.add_argument("--ollama-url", help="Адрес сервера Ollama (по умолчанию OLLAMA_URL)")
     return parser.parse_args(argv)
 
 
@@ -276,6 +348,8 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
+    # Клиент Ollama пишет в лог каждый HTTP-запрос: прогресс векторизации и так виден.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     args = parse_args(argv)
     listings = collect_listings(Path(args.data_dir))
@@ -286,6 +360,37 @@ def main(argv: list[str] | None = None) -> int:
     saved = save_listings(listings, args.db)
     total = load_descriptions(args.db)
     logger.info("Сохранено уникальных описаний: %d (всего в базе: %d) → %s", saved, total, args.db)
+
+    if args.no_embed:
+        logger.info("Векторизация пропущена (--no-embed): RAG-чат заработает после запуска без этого флага.")
+        return 0
+
+    from service.llm_chat import settings
+
+    cfg = settings()
+    model = args.embed_model or cfg["embed_model"]
+    url = args.ollama_url or cfg["ollama_url"]
+    logger.info("Векторизация описаний: модель %s, Ollama %s", model, url)
+    embed = make_embedder(model, url, cfg["timeout"], cfg["keep_alive"])
+    try:
+        result = build_vector_index(args.db, embed, model)
+    except vector_store.VectorStoreError as exc:
+        logger.error("Ошибка векторной базы: %s", exc)
+        return 2
+    except Exception as exc:  # Ollama не запущена, модель не загружена, таймаут
+        logger.error(
+            "Не удалось получить эмбеддинги от Ollama (%s): %s\n"
+            "Запустите Ollama и загрузите модель: ollama pull %s",
+            url, exc, model,
+        )
+        return 2
+
+    logger.info(
+        "Векторная база sqlite-vec: новых и изменённых %d, без изменений %d, удалено %d, "
+        "всего векторов %d (модель %s, размерность %s)",
+        result["indexed"], result["skipped"], result["removed"],
+        result["total"], result["model"], result["dim"],
+    )
     return 0
 
 

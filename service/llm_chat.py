@@ -1,25 +1,29 @@
 """RAG-чат по описаниям объявлений: Haystack + локальная модель Ollama.
 
-Документы берутся из SQLite-базы ``features/listings.db`` (её наполняет
-``extract_descriptions.py``): каждое объявление — текстовый документ
-с метаданными. Эмбеддинги считает Ollama (``nomic-embed-text``), ответ
-генерирует чат-модель (``qwen3:8b`` по умолчанию). Всё общение с Ollama
-инкапсулировано здесь, Flask-слой вызывает :func:`ask` и :func:`search`.
+Документы и их эмбеддинги готовит ``extract_descriptions.py``: тексты лежат
+в таблице ``listing_descriptions``, векторы — в векторной базе sqlite-vec
+(:mod:`service.vector_store`) той же SQLite-базы ``features/listings.db``.
 
-Индекс строится лениво при первом запросе и переиспользуется до
-:func:`refresh_index`.
+На каждый вопрос Haystack-пайплайн поиска считает эмбеддинг запроса
+(``OllamaTextEmbedder``, модель ``nomic-embed-text``), а компонент
+:class:`SqliteVecRetriever` находит top-K ближайших объявлений KNN-запросом.
+Ответ по найденным фрагментам формулирует ``OllamaChatGenerator``
+(``qwen3:8b`` по умолчанию, модель задаёт ``OLLAMA_LLM_MODEL``).
+
+Индекс в памяти не строится: сервис открывает уже наполненную базу, поэтому
+первый вопрос не ждёт векторизации всех объявлений. Всё общение с Ollama
+инкапсулировано здесь, Flask-слой вызывает :func:`ask`.
 """
-from __future__ import annotations
-
+# Без `from __future__ import annotations`: Haystack читает аннотации метода
+# run() компонента, чтобы построить входы и выходы пайплайна.
 import logging
-import sqlite3
 import threading
 import time
-from pathlib import Path
 from typing import Any
 
-from haystack import Document, Pipeline
+from haystack import Document, Pipeline, component
 
+from service import vector_store
 from service.config import get
 
 logger = logging.getLogger(__name__)
@@ -80,58 +84,21 @@ def settings() -> dict[str, Any]:
     }
 
 
-def _document_content(row: sqlite3.Row) -> str:
-    return (
-        f"Адрес: {row['address'] or 'не указан'}. "
-        f"Метро: {row['metro'] or 'не указано'}. "
-        f"Комнат: {row['rooms'] if row['rooms'] is not None else '?'}. "
-        f"Площадь: {row['area'] if row['area'] is not None else '?'} м². "
-        f"Этаж: {row['floor'] or '?'}/{row['total_floors'] or '?'}. "
-        f"Цена: {row['price'] or '?'} руб.\n"
-        f"{row['description']}"
+META_FIELDS = (
+    "id", "url", "description", "rooms", "area", "floor",
+    "total_floors", "price", "address", "metro", "source_file",
+)
+
+
+def row_to_document(row: dict) -> Document:
+    """Строка результата KNN-поиска → документ Haystack с оценкой близости."""
+    distance = row.get("distance")
+    return Document(
+        content=vector_store.document_text(row),
+        meta={field: row.get(field) for field in META_FIELDS},
+        # Косинусное расстояние 0 — полное совпадение, поэтому близость = 1 - расстояние.
+        score=1.0 - float(distance) if distance is not None else None,
     )
-
-
-def load_documents(db_path: str | Path | None = None) -> list[Document]:
-    """Читает описания объявлений из SQLite и превращает их в документы Haystack."""
-    path = Path(db_path or settings()["db_path"])
-    if not path.exists():
-        raise ChatError(
-            f"База с описаниями '{path}' не найдена. Сначала выполните: python extract_descriptions.py"
-        )
-
-    with sqlite3.connect(path) as connection:
-        connection.row_factory = sqlite3.Row
-        rows = connection.execute(
-            """
-            SELECT id, url, description, rooms, area, floor, total_floors,
-                   price, address, metro, source_file
-            FROM listing_descriptions
-            """
-        ).fetchall()
-
-    documents = [
-        Document(
-            content=_document_content(row),
-            meta={
-                "id": row["id"],
-                "url": row["url"],
-                "description": row["description"],
-                "rooms": row["rooms"],
-                "area": row["area"],
-                "floor": row["floor"],
-                "total_floors": row["total_floors"],
-                "price": row["price"],
-                "address": row["address"],
-                "metro": row["metro"],
-                "source_file": row["source_file"],
-            },
-        )
-        for row in rows
-    ]
-    if not documents:
-        raise ChatError("В базе нет описаний. Запустите python extract_descriptions.py")
-    return documents
 
 
 def serialize_document(document: Document) -> dict[str, Any]:
@@ -159,64 +126,102 @@ def build_context(documents: list[Document]) -> str:
     return "\n---\n".join(document.content for document in documents)
 
 
+def index_info(db_path: str) -> dict[str, Any]:
+    """Состояние векторной базы; понятная ошибка, если её ещё нет."""
+    try:
+        connection = vector_store.connect(db_path)
+    except vector_store.VectorStoreError as exc:
+        raise ChatError(str(exc)) from exc
+    try:
+        return vector_store.stats(connection)
+    finally:
+        connection.close()
+
+
+# ---------------------------------------------------------------------------
+# Компонент Haystack: поиск по sqlite-vec
+# ---------------------------------------------------------------------------
+
+@component
+class SqliteVecRetriever:
+    """Ретривер Haystack поверх векторной базы sqlite-vec.
+
+    Принимает эмбеддинг запроса и возвращает ``top_k`` ближайших объявлений.
+    Соединение открывается на каждый запрос: SQLite это дёшево, а сервис
+    всегда видит индекс, обновлённый ``extract_descriptions.py``.
+    """
+
+    def __init__(self, db_path: str, top_k: int = DEFAULT_TOP_K):
+        self.db_path = str(db_path)
+        self.top_k = top_k
+
+    @component.output_types(documents=list[Document])
+    def run(self, query_embedding: list[float], top_k: int | None = None) -> dict[str, list[Document]]:
+        connection = vector_store.connect(self.db_path)
+        try:
+            rows = vector_store.search(connection, query_embedding, top_k or self.top_k)
+        finally:
+            connection.close()
+        return {"documents": [row_to_document(row) for row in rows]}
+
+
+def _find_cause(exc: BaseException, kind: type[BaseException]) -> BaseException | None:
+    """Ищет исключение нужного типа в цепочке: Pipeline оборачивает ошибки компонентов."""
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, kind):
+            return current
+        current = current.__cause__ or current.__context__
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Движок
 # ---------------------------------------------------------------------------
 
 class RagEngine:
-    """Ленивая инициализация эмбеддингов, индекса и генератора ответов."""
+    """Пайплайн поиска (эмбеддинг запроса → sqlite-vec) и генератор ответов."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._documents: list[Document] = []
-        self._store = None
-        self._text_embedder = None
-        self._retriever = None
+        self._search_pipeline: Pipeline | None = None
         self._generator = None
         self._top_k = DEFAULT_TOP_K
+        self._documents_count = 0
 
     # -- построение ---------------------------------------------------------
 
     def _build(self) -> None:
-        from haystack.components.retrievers.in_memory import InMemoryEmbeddingRetriever
-        from haystack.components.writers import DocumentWriter
-        from haystack.document_stores.in_memory import InMemoryDocumentStore
-        from haystack.document_stores.types import DuplicatePolicy
-        from haystack_integrations.components.embedders.ollama import (
-            OllamaDocumentEmbedder,
-            OllamaTextEmbedder,
-        )
+        from haystack_integrations.components.embedders.ollama import OllamaTextEmbedder
         from haystack_integrations.components.generators.ollama import OllamaChatGenerator
 
         cfg = settings()
-        self._top_k = cfg["top_k"]
-        documents = load_documents(cfg["db_path"])
+        info = index_info(cfg["db_path"])
+        if info["documents"] == 0:
+            raise ChatError(
+                f"В векторной базе '{cfg['db_path']}' нет эмбеддингов описаний. "
+                "Запустите Ollama и выполните: python extract_descriptions.py"
+            )
+        if info["model"] and info["model"] != cfg["embed_model"]:
+            raise ChatError(
+                f"Индекс построен моделью эмбеддингов '{info['model']}', а в настройках "
+                f"указана '{cfg['embed_model']}'. Пересоберите индекс: python extract_descriptions.py"
+            )
 
-        store = InMemoryDocumentStore(embedding_similarity_function="cosine")
-        document_embedder = OllamaDocumentEmbedder(
-            model=cfg["embed_model"],
-            url=cfg["ollama_url"],
-            timeout=cfg["timeout"],
-            keep_alive=cfg["keep_alive"],
-            progress_bar=False,
+        pipeline = Pipeline()
+        pipeline.add_component(
+            "embedder",
+            OllamaTextEmbedder(
+                model=cfg["embed_model"],
+                url=cfg["ollama_url"],
+                timeout=cfg["timeout"],
+                keep_alive=cfg["keep_alive"],
+            ),
         )
-        writer = DocumentWriter(document_store=store, policy=DuplicatePolicy.OVERWRITE)
-        index = Pipeline()
-        index.add_component("embedder", document_embedder)
-        index.add_component("writer", writer)
-        index.connect("embedder.documents", "writer.documents")
-        index.run({"embedder": {"documents": documents}})
+        pipeline.add_component("retriever", SqliteVecRetriever(cfg["db_path"], cfg["top_k"]))
+        pipeline.connect("embedder.embedding", "retriever.query_embedding")
 
-        self._store = store
-        self._documents = documents
-        self._text_embedder = OllamaTextEmbedder(
-            model=cfg["embed_model"],
-            url=cfg["ollama_url"],
-            timeout=cfg["timeout"],
-            keep_alive=cfg["keep_alive"],
-        )
-        self._text_embedder.warm_up()
-        self._retriever = InMemoryEmbeddingRetriever(document_store=store, top_k=self._top_k)
+        self._search_pipeline = pipeline
         self._generator = OllamaChatGenerator(
             model=cfg["llm_model"],
             url=cfg["ollama_url"],
@@ -224,22 +229,23 @@ class RagEngine:
             timeout=cfg["timeout"],
             keep_alive=cfg["keep_alive"],
         )
-        logger.info("RAG-индекс построен: %d описаний, top_k=%d", len(documents), self._top_k)
+        self._top_k = cfg["top_k"]
+        self._documents_count = info["documents"]
+        logger.info(
+            "RAG: векторная база %s, объявлений %d, эмбеддинги %s (размерность %s), top_k=%d",
+            cfg["db_path"], info["documents"], info["model"], info["dim"], self._top_k,
+        )
 
     def _ensure_ready(self) -> None:
         with self._lock:
-            if self._retriever is not None:
+            if self._search_pipeline is not None:
                 return
             try:
                 self._build()
             except ChatError:
                 raise
-            except Exception as exc:  # сеть, Ollama, отсутствующие модели
-                raise ChatError(
-                    f"Не удалось построить индекс описаний: {exc}. "
-                    "Проверьте, что Ollama запущена (`ollama serve`) и загружены модели "
-                    f"'{settings()['embed_model']}' и '{settings()['llm_model']}'."
-                ) from exc
+            except Exception as exc:  # отсутствующие пакеты, повреждённая база
+                raise ChatError(f"Не удалось подготовить RAG-чат: {exc}") from exc
 
     # -- поиск и ответ ------------------------------------------------------
 
@@ -250,15 +256,18 @@ class RagEngine:
             raise ChatError("Пустой запрос.")
         self._ensure_ready()
         try:
-            embedding = self._text_embedder.run(text=question)["embedding"]
-            result = self._retriever.run(
-                query_embedding=embedding, top_k=top_k or self._top_k
+            result = self._search_pipeline.run(
+                {"embedder": {"text": question}, "retriever": {"top_k": top_k or self._top_k}}
             )
         except Exception as exc:
+            store_error = _find_cause(exc, vector_store.VectorStoreError)
+            if store_error is not None:
+                raise ChatError(str(store_error)) from exc
             raise ChatError(
-                f"Ошибка обращения к Ollama: {exc}. Проверьте, что сервер доступен и модели загружены."
+                f"Ошибка обращения к Ollama: {exc}. Проверьте, что сервер доступен и модель "
+                f"'{settings()['embed_model']}' загружена."
             ) from exc
-        return list(result["documents"])
+        return list(result["retriever"]["documents"])
 
     def ask(self, question: str) -> dict[str, Any]:
         """Полный RAG-цикл: поиск фрагментов, генерация ответа, метрики времени."""
@@ -296,16 +305,16 @@ class RagEngine:
         }
 
     def refresh(self) -> int:
-        """Перечитывает SQLite и пересобирает индекс (после новых выгрузок)."""
+        """Перечитывает состояние векторной базы (после extract_descriptions.py)."""
         with self._lock:
-            self._retriever = None
-            self._store = None
+            self._search_pipeline = None
+            self._generator = None
         self._ensure_ready()
-        return len(self._documents)
+        return self._documents_count
 
     @property
     def documents_count(self) -> int:
-        return len(self._documents)
+        return self._documents_count
 
 
 _engine = RagEngine()
@@ -322,5 +331,5 @@ def search(question: str, top_k: int | None = None) -> list[Document]:
 
 
 def refresh_index() -> int:
-    """Пересобирает индекс из актуальной базы, возвращает число документов."""
+    """Перечитывает векторную базу, возвращает число объявлений в индексе."""
     return _engine.refresh()
