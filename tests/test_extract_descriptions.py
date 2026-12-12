@@ -1,9 +1,10 @@
-"""Тесты извлечения описаний объявлений из выгрузок в SQLite."""
+"""Тесты извлечения описаний объявлений из выгрузок в SQLite и их векторизации."""
 from __future__ import annotations
 
 import pandas as pd
 import pytest
 
+import extract_descriptions
 from extract_descriptions import (
     ADDRESS_HEADER,
     AREA_HEADER,
@@ -23,6 +24,12 @@ from extract_descriptions import (
     parse_price,
     parse_rooms,
     save_listings,
+)
+from service import vector_store
+
+needs_vec = pytest.mark.skipif(
+    not vector_store.extension_supported(),
+    reason="Python собран без поддержки расширений SQLite: sqlite-vec не подключить",
 )
 
 LONG_DESCRIPTION = (
@@ -184,3 +191,81 @@ def test_save_listings_upserts_by_id(tmp_path):
 
 def test_load_descriptions_for_missing_db(tmp_path):
     assert load_descriptions(tmp_path / "absent.db") == 0
+
+
+# ---------------------------------------------------------------------------
+# Запуск скрипта: тексты и векторная база
+# ---------------------------------------------------------------------------
+
+def fake_embed(texts):
+    """Фейковые эмбеддинги вместо Ollama: размерность 3."""
+    return [[text.count("парк") + 0.01, text.count("школ") + 0.01, 1.0] for text in texts]
+
+
+@pytest.fixture()
+def data_dir(tmp_path):
+    folder = tmp_path / "data"
+    folder.mkdir()
+    rows = [listing_row(), listing_row(url="https://www.domclick.ru/card/sale__flat__2", metro="Сокол")]
+    make_workbook(folder / "domclick.xlsx", rows)
+    return folder
+
+
+def run_main(data_dir, db_path, *extra):
+    return extract_descriptions.main(["--data-dir", str(data_dir), "--db", str(db_path), *extra])
+
+
+def test_main_without_embeddings_saves_texts(data_dir, tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("с --no-embed Ollama не нужна")
+
+    monkeypatch.setattr(extract_descriptions, "make_embedder", forbidden)
+    db_path = tmp_path / "listings.db"
+
+    assert run_main(data_dir, db_path, "--no-embed") == 0
+    assert load_descriptions(db_path) == 2
+
+
+@needs_vec
+def test_main_builds_vector_index(data_dir, tmp_path, monkeypatch):
+    calls = {}
+
+    def make_fake_embedder(model, url, timeout, keep_alive):
+        calls.update(model=model, url=url)
+        return fake_embed
+
+    monkeypatch.setattr(extract_descriptions, "make_embedder", make_fake_embedder)
+    db_path = tmp_path / "listings.db"
+
+    code = run_main(data_dir, db_path, "--embed-model", "fake-embed", "--ollama-url", "http://ollama:1")
+
+    assert code == 0
+    assert calls == {"model": "fake-embed", "url": "http://ollama:1"}
+    connection = vector_store.connect(db_path)
+    try:
+        assert vector_store.stats(connection) == {"documents": 2, "model": "fake-embed", "dim": 3}
+    finally:
+        connection.close()
+
+
+@needs_vec
+def test_main_reports_ollama_failure(data_dir, tmp_path, monkeypatch):
+    def broken_embed(texts):
+        raise ConnectionError("connection refused")
+
+    monkeypatch.setattr(extract_descriptions, "make_embedder", lambda *args: broken_embed)
+    db_path = tmp_path / "listings.db"
+
+    assert run_main(data_dir, db_path, "--embed-model", "fake-embed") == 2
+    # Тексты при этом уже сохранены: чат можно включить, когда Ollama заработает.
+    assert load_descriptions(db_path) == 2
+
+
+def test_read_documents_builds_texts(tmp_path, data_dir):
+    db_path = tmp_path / "listings.db"
+    save_listings(extract_descriptions.collect_listings(data_dir), db_path)
+
+    documents = extract_descriptions.read_documents(db_path)
+
+    assert [doc_id for doc_id, _ in documents] == ["123456789", "2"]
+    assert documents[1][1].startswith("Адрес: ул. Льва Толстого, 10. Метро: Сокол.")

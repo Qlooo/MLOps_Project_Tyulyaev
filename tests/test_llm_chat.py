@@ -1,18 +1,55 @@
-"""Тесты RAG-модуля: настройки, документы, сборка контекста и запрос к модели."""
-from __future__ import annotations
-
+"""Тесты RAG-модуля: настройки, векторный поиск, сборка контекста и запрос к модели."""
+# Без `from __future__ import annotations`: фейковые компоненты Haystack ниже
+# объявляют типы входов аннотациями метода run().
 import pytest
-from haystack import Document
+from haystack import Document, component
 from haystack.dataclasses import ChatMessage
 
 from extract_descriptions import save_listings
 from service import app as app_module
-from service import llm_chat
+from service import llm_chat, vector_store
 
 LONG_DESCRIPTION = (
     "Просторная квартира с видом на парк, свежий ремонт, "
     "вся мебель остаётся, рядом школа и метро."
 )
+
+needs_vec = pytest.mark.skipif(
+    not vector_store.extension_supported(),
+    reason="Python собран без поддержки расширений SQLite: sqlite-vec не подключить",
+)
+
+#: Фейковые эмбеддинги: координата — сколько раз в тексте встречается слово.
+KEYWORDS = ("парк", "школ", "балкон")
+EMBED_MODEL = "fake-embed"
+
+
+def fake_embed(texts):
+    return [[text.lower().count(word) + 0.01 for word in KEYWORDS] for text in texts]
+
+
+@component
+class FakeTextEmbedder:
+    """Подменяет OllamaTextEmbedder в пайплайне поиска."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    @component.output_types(embedding=list[float])
+    def run(self, text: str):
+        return {"embedding": fake_embed([text])[0]}
+
+
+@component
+class BrokenTextEmbedder:
+    """Эмбеддер, у которого «упала» Ollama."""
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
+    @component.output_types(embedding=list[float])
+    def run(self, text: str):
+        raise ConnectionError("Ollama недоступна")
 
 
 def make_listing(listing_id="1", **overrides):
@@ -33,11 +70,45 @@ def make_listing(listing_id="1", **overrides):
     return item
 
 
+LISTINGS = [
+    make_listing("1"),
+    make_listing("2", rooms=1, price=15_000_000, address="ул. Школьная, 3", metro="Динамо",
+                 description="Во дворе школа, рядом ещё одна школа и детский сад, тихий район."),
+    make_listing("3", rooms=3, address="ул. Балконная, 7", metro="Сокол",
+                 description="Два балкона: большой балкон в комнате и балкон на кухне, вид во двор."),
+]
+
+
 @pytest.fixture()
 def listings_db(tmp_path):
+    """База с описаниями, но без векторного индекса."""
     path = tmp_path / "listings.db"
-    save_listings([make_listing("1"), make_listing("2", rooms=1, price=15_000_000)], path)
+    save_listings(LISTINGS, path)
     return path
+
+
+@pytest.fixture()
+def vector_db(listings_db):
+    """База с описаниями и векторным индексом из фейковых эмбеддингов."""
+    connection = vector_store.connect(listings_db)
+    try:
+        documents = [(item["id"], vector_store.document_text(item)) for item in LISTINGS]
+        vector_store.index_documents(connection, documents, fake_embed, EMBED_MODEL)
+    finally:
+        connection.close()
+    return listings_db
+
+
+@pytest.fixture()
+def chat_settings(monkeypatch):
+    """Подставляет настройки чата: путь к тестовой базе и фейковую модель эмбеддингов."""
+
+    def apply(db_path, embed_model=EMBED_MODEL):
+        cfg = {**llm_chat.settings(), "db_path": str(db_path), "embed_model": embed_model, "top_k": 2}
+        monkeypatch.setattr(llm_chat, "settings", lambda: cfg)
+        return cfg
+
+    return apply
 
 
 # ---------------------------------------------------------------------------
@@ -77,32 +148,22 @@ def test_settings_falls_back_on_invalid_timeout(monkeypatch, raw):
 # Документы
 # ---------------------------------------------------------------------------
 
-def test_load_documents_reads_listings(listings_db):
-    documents = llm_chat.load_documents(listings_db)
+def test_row_to_document_builds_content_meta_and_score():
+    row = {**make_listing("1"), "distance": 0.25}
 
-    assert len(documents) == 2
-    first = next(document for document in documents if document.meta["id"] == "1")
-    assert "ул. Льва Толстого, 10" in first.content
-    assert "Парк культуры" in first.content
-    assert first.meta["price"] == 25_000_000
+    document = llm_chat.row_to_document(row)
+
+    assert document.content == vector_store.document_text(row)
+    assert "ул. Льва Толстого, 10" in document.content
+    assert document.meta["id"] == "1"
+    assert document.meta["price"] == 25_000_000
+    assert "distance" not in document.meta
+    assert document.score == pytest.approx(0.75)
 
 
-def test_load_documents_reports_missing_db(tmp_path):
+def test_index_info_reports_missing_db(tmp_path):
     with pytest.raises(llm_chat.ChatError, match="extract_descriptions"):
-        llm_chat.load_documents(tmp_path / "absent.db")
-
-
-def test_load_documents_reports_empty_db(tmp_path):
-    import sqlite3
-
-    from extract_descriptions import SCHEMA
-
-    path = tmp_path / "empty.db"
-    with sqlite3.connect(path) as connection:
-        connection.executescript(SCHEMA)
-
-    with pytest.raises(llm_chat.ChatError, match="нет описаний"):
-        llm_chat.load_documents(path)
+        llm_chat.index_info(tmp_path / "absent.db")
 
 
 def test_serialize_document_rounds_score():
@@ -183,19 +244,107 @@ def test_ask_rejects_too_long_question():
         engine.ask("а" * 1001)
 
 
-def test_search_wraps_ollama_failure(monkeypatch):
+# ---------------------------------------------------------------------------
+# Векторный поиск: ретривер и пайплайн
+# ---------------------------------------------------------------------------
+
+@needs_vec
+def test_retriever_returns_nearest_listings(vector_db):
+    retriever = llm_chat.SqliteVecRetriever(vector_db, top_k=2)
+
+    documents = retriever.run(query_embedding=fake_embed(["нужен балкон"])[0])["documents"]
+
+    assert len(documents) == 2
+    assert documents[0].meta["id"] == "3"
+    assert documents[0].score >= documents[1].score
+
+
+@needs_vec
+def test_retriever_respects_top_k_override(vector_db):
+    retriever = llm_chat.SqliteVecRetriever(vector_db, top_k=2)
+
+    documents = retriever.run(query_embedding=fake_embed(["школа"])[0], top_k=1)["documents"]
+
+    assert [document.meta["id"] for document in documents] == ["2"]
+
+
+@needs_vec
+def test_search_runs_haystack_pipeline(vector_db, chat_settings, monkeypatch):
+    chat_settings(vector_db)
+    monkeypatch.setattr(
+        "haystack_integrations.components.embedders.ollama.OllamaTextEmbedder", FakeTextEmbedder
+    )
     engine = llm_chat.RagEngine()
 
-    class BrokenEmbedder:
-        def run(self, text):
-            raise ConnectionError("Ollama недоступна")
+    documents = engine.search("Квартира с видом на парк")
 
-    engine._text_embedder = BrokenEmbedder()
-    engine._retriever = object()
-    engine._top_k = 5
+    assert len(documents) == 2
+    assert documents[0].meta["id"] == "1"
+    assert "Парк культуры" in documents[0].content
+    assert engine.documents_count == 3
+    embedder = engine._search_pipeline.get_component("embedder")
+    assert embedder.kwargs["model"] == EMBED_MODEL
+
+
+@needs_vec
+def test_build_requires_vector_index(listings_db, chat_settings, monkeypatch):
+    chat_settings(listings_db)
+    monkeypatch.setattr(
+        "haystack_integrations.components.embedders.ollama.OllamaTextEmbedder", FakeTextEmbedder
+    )
+
+    with pytest.raises(llm_chat.ChatError, match="нет эмбеддингов"):
+        llm_chat.RagEngine().search("двухкомнатная")
+
+
+@needs_vec
+def test_build_rejects_other_embed_model(vector_db, chat_settings, monkeypatch):
+    chat_settings(vector_db, embed_model="nomic-embed-text")
+    monkeypatch.setattr(
+        "haystack_integrations.components.embedders.ollama.OllamaTextEmbedder", FakeTextEmbedder
+    )
+
+    with pytest.raises(llm_chat.ChatError, match="Пересоберите индекс"):
+        llm_chat.RagEngine().search("двухкомнатная")
+
+
+def test_build_reports_missing_db(tmp_path, chat_settings):
+    chat_settings(tmp_path / "absent.db")
+
+    with pytest.raises(llm_chat.ChatError, match="extract_descriptions"):
+        llm_chat.RagEngine().search("двухкомнатная")
+
+
+@needs_vec
+def test_search_wraps_ollama_failure(vector_db, chat_settings, monkeypatch):
+    chat_settings(vector_db)
+    monkeypatch.setattr(
+        "haystack_integrations.components.embedders.ollama.OllamaTextEmbedder", BrokenTextEmbedder
+    )
 
     with pytest.raises(llm_chat.ChatError, match="Ollama"):
-        engine.search("двухкомнатная")
+        llm_chat.RagEngine().search("двухкомнатная")
+
+
+@needs_vec
+def test_search_reports_vector_store_error(vector_db, chat_settings, monkeypatch):
+    chat_settings(vector_db)
+
+    @component
+    class ShortEmbedder:
+        def __init__(self, **kwargs):
+            pass
+
+        @component.output_types(embedding=list[float])
+        def run(self, text: str):
+            return {"embedding": [1.0, 0.0]}
+
+    monkeypatch.setattr(
+        "haystack_integrations.components.embedders.ollama.OllamaTextEmbedder", ShortEmbedder
+    )
+
+    with pytest.raises(llm_chat.ChatError, match="Размерность запроса"):
+        llm_chat.RagEngine().search("двухкомнатная")
 
 
 # ---------------------------------------------------------------------------

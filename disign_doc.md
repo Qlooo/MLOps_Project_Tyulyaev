@@ -122,7 +122,7 @@ domclick.ru: площади, числу комнат, этажу и этажно
 | Трекинг и реестр | MLflow | Параметры, метрики, артефакты, версии моделей, alias `champion` |
 | Сервис | Flask + flask-httpauth | API прогноза, веб-форма, журнал прогнозов |
 | Мониторинг | `service/monitoring.py` | Задержки, ошибки, PSI, `/metrics` для Prometheus, дашборд |
-| RAG-чат | Haystack 2.x + Ollama | Поиск по описаниям объявлений и ответ локальной LLM |
+| RAG-чат | Haystack 2.x + Ollama, sqlite-vec | Поиск по описаниям объявлений и ответ локальной LLM |
 | CI/CD | GitHub Actions | Линтер и тесты на каждый push и pull request |
 | Оценка RAG | `scripts/evaluate_rag.py` | HitRate@k, MRR, соблюдение ограничений |
 
@@ -149,6 +149,17 @@ domclick.ru: площади, числу комнат, этажу и этажно
 и найденные объявления со score. `GET /api/monitoring` — снимок метрик,
 `GET /metrics` — экспозиция Prometheus, `GET /health` — живость сервиса.
 
+Векторный поиск чата устроен так: `extract_descriptions.py` заранее считает
+эмбеддинги всех объявлений (`nomic-embed-text`, 768 чисел, Haystack
+`OllamaDocumentEmbedder`) и складывает их в виртуальную таблицу `vec0`
+расширения sqlite-vec в том же файле `features/listings.db`. На каждый вопрос
+Haystack-пайплайн считает эмбеддинг запроса (`OllamaTextEmbedder`) и находит
+top-K объявлений KNN-запросом в компоненте `SqliteVecRetriever`; ответ
+формулирует `OllamaChatGenerator`. Хеши текстов в `listing_embedding_state`
+делают повторную векторизацию инкрементальной. Выбор в пользу sqlite-vec, а не
+отдельного векторного сервера: ноль инфраструктуры, файл едет вместе с
+проектом, а 80 объявлений — слишком мало, чтобы платить за Approximate NN.
+
 ### 4.3 Поток данных
 
 ```mermaid
@@ -161,8 +172,8 @@ flowchart LR
     F --> G[Дашборд и /metrics]
     B --> H[reports/reference_stats.json]
     H --> G
-    A -->|extract_descriptions.py| I[(listings.db)]
-    I --> J[Haystack + Ollama]
+    A -->|extract_descriptions.py| I[(listings.db:<br/>тексты + векторы sqlite-vec)]
+    I --> J[Haystack: embedder + KNN + LLM Ollama]
     J --> K[/api/chat]
 ```
 

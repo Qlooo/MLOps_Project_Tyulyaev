@@ -75,6 +75,7 @@ $EmbedModel = 'nomic-embed-text'
 $KitDefaultLlm = 'qwen3:4b,qwen3:1.7b'
 
 $script:IsOnline = $null
+$script:OllamaReady = $false
 
 # ---------------------------------------------------------------------------
 # Вывод и запуск команд
@@ -413,6 +414,8 @@ function Select-LlmModel($Models) {
 }
 
 function Initialize-Ollama([string]$KitRoot, [switch]$NoPull) {
+    # Готова ли Ollama считать эмбеддинги: от этого зависит, строить ли векторную базу.
+    $script:OllamaReady = $false
     $exe = Find-OllamaExe $KitRoot
     $kitModels = $null
     if ($KitRoot) {
@@ -465,7 +468,26 @@ function Initialize-Ollama([string]$KitRoot, [switch]$NoPull) {
         }
     }
     Set-EnvValue 'OLLAMA_LLM_MODEL' $llm
+    $models = Get-OllamaModels $url
+    $script:OllamaReady = Test-HasModel $models $EmbedModel
     Write-Ok "Ollama: $url, эмбеддинги $EmbedModel, ответы $llm"
+}
+
+function Update-VectorIndex([switch]$Soft) {
+    # extract_descriptions.py: тексты объявлений -> SQLite, эмбеддинги nomic-embed-text -> sqlite-vec.
+    # Повторный запуск векторизует только новые и изменённые объявления.
+    $extract = Join-Path $Root 'extract_descriptions.py'
+    if (-not $script:OllamaReady) {
+        Write-Warn "Ollama или модель $EmbedModel недоступны: сохраняю только тексты, без векторной базы (чат ответит 503)"
+        Invoke-Native $VenvPython @($extract, '--no-embed') 'extract_descriptions.py завершился с ошибкой'
+        return
+    }
+    if ($Soft) {
+        & $VenvPython $extract
+        if ($LASTEXITCODE -ne 0) { Write-Warn 'векторная база не обновилась: чат может ответить 503' }
+        return
+    }
+    Invoke-Native $VenvPython @($extract) 'extract_descriptions.py: не удалось построить векторную базу'
 }
 
 function Invoke-OllamaWarmup {
@@ -541,11 +563,11 @@ function Invoke-Setup {
     foreach ($name in @('dvc.lock', 'data.dvc')) { Convert-ToLf (Join-Path $Root $name) }
     Write-Ok 'модель обучена, запуск записан в MLflow (mlflow.db), алиас champion назначен'
 
-    Write-Step '5/7 База описаний для RAG-чата'
-    Invoke-Native $VenvPython @((Join-Path $Root 'extract_descriptions.py')) 'extract_descriptions.py завершился с ошибкой'
-
-    Write-Step '6/7 Ollama'
+    Write-Step '5/7 Ollama'
     Initialize-Ollama $kitRoot
+
+    Write-Step '6/7 База описаний и векторная база для RAG-чата'
+    Update-VectorIndex
 
     if ($SkipTests) {
         Write-Step '7/7 Проверки пропущены (-SkipTests)'
@@ -595,6 +617,11 @@ function Invoke-Start {
 
     Write-Step 'Ollama'
     Initialize-Ollama $kitRoot -NoPull
+    if ($script:OllamaReady) {
+        # После смены версии данных (data-v1/data-v2) векторизуются только новые объявления.
+        Write-Step 'Векторная база описаний'
+        Update-VectorIndex -Soft
+    }
 
     Write-Step 'MLflow UI и сервис'
     Stop-Tracked 'service' | Out-Null
