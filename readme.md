@@ -131,6 +131,31 @@ python preprocess.py --data-dir data --out-dir features
 По умолчанию remote — локальный каталог `.dvcstore/`; для командной работы
 достаточно `dvc remote modify storage url s3://bucket/path`.
 
+## Эксперименты и реестр моделей (MLflow)
+
+Обучение запускается одной командой и всё логирует в MLflow — локальную
+SQLite-базу `mlflow.db` по умолчанию (`MLFLOW_TRACKING_URI` в `.env`):
+
+```bash
+python train.py                 # обучение + регистрация чемпиона
+dvc repro train                 # то же, но с кешированием входов в DVC
+mlflow ui --backend-store-uri sqlite:///mlflow.db   # веб-интерфейс
+```
+
+Что попадает в run:
+
+* параметры (`model`, `alpha`, `test_size`, `random_state`, `log_target`, размеры выборок);
+* метрики train/test (MAE, MAPE, RMSE, R²), K-Fold CV, сравнение с baseline;
+* теги `git_commit` и `data_version` — модель связана с кодом и версией датасета;
+* артефакты: коэффициенты, тестовые предсказания, `metrics.json`,
+  эталонное распределение признаков `reference_stats.json`;
+* модель в Model Registry `HousePriceRidge` с алиасом **`champion`**.
+
+Сервис берёт модель по алиасу ( `MODEL_NAME=mlflow_champion` ) или из
+локального `models/champion.pkl`, который сохраняет `train.py`, — поэтому
+запуск не зависит от работающего MLflow-сервера. Откат версии — переключение
+алиаса `champion` в реестре, без пересборки и перезапуска сервиса.
+
 ## Проверки
 
 ```bash

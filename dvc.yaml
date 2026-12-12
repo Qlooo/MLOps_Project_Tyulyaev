@@ -9,3 +9,25 @@ stages:
     outs:
       - features/raw_features.csv
       - features/train_features.csv
+
+  train:
+    cmd: python train.py
+    deps:
+      - train.py
+      - service/config.py
+      - features/train_features.csv
+    params:
+      - train
+    outs:
+      - models/champion.pkl
+      - reports/reference_stats.json
+    metrics:
+      - reports/metrics.json:
+          cache: false
+    plots:
+      - reports/predictions.csv:
+          x: y_true
+          y: y_pred
+          title: Прогноз против фактической цены
+          x_label: Фактическая цена, ₽
+          y_label: Прогноз, ₽
