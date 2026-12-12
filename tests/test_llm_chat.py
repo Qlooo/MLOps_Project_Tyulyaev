@@ -56,6 +56,23 @@ def test_settings_falls_back_on_invalid_top_k(monkeypatch):
     assert llm_chat.settings()["top_k"] == llm_chat.DEFAULT_TOP_K
 
 
+def test_settings_reads_timeout_and_keep_alive(monkeypatch):
+    values = {"OLLAMA_TIMEOUT": "600", "OLLAMA_KEEP_ALIVE": "1h"}
+    monkeypatch.setattr(llm_chat, "get", lambda key, default=None: values.get(key, default))
+
+    cfg = llm_chat.settings()
+
+    assert cfg["timeout"] == 600
+    assert cfg["keep_alive"] == "1h"
+
+
+@pytest.mark.parametrize("raw", ["долго", "0", "-5"])
+def test_settings_falls_back_on_invalid_timeout(monkeypatch, raw):
+    monkeypatch.setattr(llm_chat, "get", lambda key, default=None: {"OLLAMA_TIMEOUT": raw}.get(key, default))
+
+    assert llm_chat.settings()["timeout"] == llm_chat.DEFAULT_TIMEOUT
+
+
 # ---------------------------------------------------------------------------
 # Документы
 # ---------------------------------------------------------------------------
