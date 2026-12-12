@@ -65,6 +65,32 @@
         .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
         .footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 8px; }
         @media (max-width: 520px) { .row { grid-template-columns: 1fr; } }
+
+        .chat-answer {
+            margin-top: 16px;
+            padding: 14px;
+            border-radius: 8px;
+            background: #f6f8fa;
+            border-left: 4px solid #8250df;
+            font-size: 15px;
+            white-space: pre-wrap;
+            display: none;
+        }
+        .chat-answer.visible { display: block; }
+        .chat-answer.error { background: #ffebe9; border-left-color: #cf222e; color: #82071e; }
+        .chat-answer .meta { color: var(--muted); font-size: 12px; margin-top: 8px; }
+        .documents { list-style: none; padding: 0; margin: 12px 0 0; display: none; }
+        .documents.visible { display: block; }
+        .documents li {
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 10px 12px;
+            margin-bottom: 8px;
+            font-size: 13px;
+        }
+        .documents .head { display: flex; justify-content: space-between; gap: 10px; font-weight: 600; }
+        .documents .text { color: var(--muted); margin-top: 4px; }
+        .documents a { color: var(--accent); }
     </style>
 </head>
 <body>
@@ -97,6 +123,22 @@
 
         <button type="submit">Рассчитать цену</button>
         <div class="result" id="result"></div>
+    </form>
+
+    <form class="card" id="chatForm">
+        <h1 style="font-size:16px; margin:0 0 6px;">Подбор квартиры по описаниям</h1>
+        <div class="subtitle" style="margin-bottom:0;">
+            Ассистент ищет подходящие объявления и отвечает по их текстам (Haystack + Ollama).
+            Токен берётся из поля выше.
+        </div>
+
+        <label for="question">Что ищете?</label>
+        <input id="question" type="text" maxlength="1000"
+               placeholder="Двухкомнатная у метро Парк культуры" required>
+
+        <button type="submit">Спросить ассистента</button>
+        <div class="chat-answer" id="chatAnswer"></div>
+        <ul class="documents" id="chatDocuments"></ul>
     </form>
 
     <div class="footer">Учебный сервис MLOps. Оценка не является офертой.</div>
@@ -143,6 +185,110 @@
         } catch (error) {
             console.error(error);
             showResult('Не удалось отправить запрос на сервер.', true);
+        } finally {
+            button.disabled = false;
+        }
+    });
+    // --- RAG-чат -----------------------------------------------------------
+    const chatForm = document.getElementById('chatForm');
+    const chatAnswer = document.getElementById('chatAnswer');
+    const chatDocuments = document.getElementById('chatDocuments');
+    const money = new Intl.NumberFormat('ru-RU');
+
+    function showChatAnswer(text, isError = false, meta = '') {
+        chatAnswer.textContent = text;
+        chatAnswer.classList.toggle('error', isError);
+        if (meta) {
+            const line = document.createElement('div');
+            line.className = 'meta';
+            line.textContent = meta;
+            chatAnswer.appendChild(line);
+        }
+        chatAnswer.classList.add('visible');
+    }
+
+    function renderDocuments(documents) {
+        chatDocuments.innerHTML = '';
+        if (!documents || !documents.length) {
+            chatDocuments.classList.remove('visible');
+            return;
+        }
+        for (const doc of documents) {
+            const item = document.createElement('li');
+            const head = document.createElement('div');
+            head.className = 'head';
+            const title = document.createElement('span');
+            title.textContent = [doc.metro, doc.address].filter(Boolean).join(' · ') || 'Объявление';
+            const price = document.createElement('span');
+            price.textContent = doc.price ? money.format(doc.price) + ' ₽' : 'цена не указана';
+            head.append(title, price);
+
+            const details = document.createElement('div');
+            details.textContent = [
+                doc.rooms == null ? null : (doc.rooms === 0 ? 'студия' : doc.rooms + ' комн.'),
+                doc.area ? doc.area + ' м²' : null,
+                doc.floor ? doc.floor + '/' + (doc.total_floors || '?') + ' эт.' : null,
+            ].filter(Boolean).join(' · ');
+
+            const text = document.createElement('div');
+            text.className = 'text';
+            text.textContent = (doc.description || '').slice(0, 220);
+
+            item.append(head, details, text);
+            if (doc.url) {
+                const link = document.createElement('a');
+                link.href = doc.url;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                link.textContent = 'Открыть объявление';
+                item.appendChild(link);
+            }
+            chatDocuments.appendChild(item);
+        }
+        chatDocuments.classList.add('visible');
+    }
+
+    chatForm.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const button = chatForm.querySelector('button');
+        const question = document.getElementById('question').value.trim();
+        const token = document.getElementById('token').value.trim();
+        if (!question) {
+            showChatAnswer('Введите вопрос.', true);
+            return;
+        }
+        if (!token) {
+            showChatAnswer('Сначала заполните токен доступа в форме прогноза.', true);
+            return;
+        }
+
+        button.disabled = true;
+        showChatAnswer('Ищу подходящие объявления…');
+        chatDocuments.classList.remove('visible');
+        try {
+            const response = await fetch('/api/chat', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`,
+                },
+                body: JSON.stringify({ question }),
+            });
+            const body = await response.json();
+            if (!response.ok || body.status !== 'success') {
+                showChatAnswer('Ошибка: ' + (body.data || response.statusText), true);
+                return;
+            }
+            const data = body.data;
+            showChatAnswer(
+                data.answer || 'Ассистент не дал ответа.',
+                false,
+                `Модель ${data.model} · ${Math.round(data.latency_ms)} мс · найдено ${data.documents.length}`,
+            );
+            renderDocuments(data.documents);
+        } catch (error) {
+            console.error(error);
+            showChatAnswer('Не удалось отправить запрос на сервер.', true);
         } finally {
             button.disabled = false;
         }
