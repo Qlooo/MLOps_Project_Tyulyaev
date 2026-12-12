@@ -3,6 +3,7 @@
 Маршруты:
   * ``GET /``                — форма ввода параметров квартиры;
   * ``POST /api/numbers``    — инференс модели (требует Bearer-токен);
+  * ``POST /api/chat``       — RAG-чат по описаниям объявлений (Bearer-токен);
   * ``GET /dashboard``       — дашборд мониторинга;
   * ``GET /api/monitoring``  — метрики сервиса и дрейфа в JSON;
   * ``GET /metrics``         — экспозиция метрик для Prometheus;
@@ -15,18 +16,24 @@ import sqlite3
 import time
 from logging.config import dictConfig
 
-from flask import Flask, Response, g, render_template, request
-from flask_cors import CORS
-from flask_httpauth import HTTPTokenAuth
+if __package__ in (None, ""):  # запуск как скрипта: `python service/app.py`
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from flask import Flask, Response, g, render_template, request  # noqa: E402
+from flask_cors import CORS  # noqa: E402
+from flask_httpauth import HTTPTokenAuth  # noqa: E402
 
 try:  # импорт как пакета: `python -m service.app`, pytest, WSGI
     from . import monitoring
     from . import predict as prediction_models
     from .config import PROJECT_ROOT, get
 except ImportError:  # запуск как скрипта: `python service/app.py`
-    import monitoring
-    import predict as prediction_models
-    from config import PROJECT_ROOT, get
+    from service import monitoring
+    from service import predict as prediction_models
+    from service.config import PROJECT_ROOT, get
 
 dictConfig(
     {
@@ -217,6 +224,47 @@ def process_numbers():
 
     app.logger.info("Prediction: %s | Features: %s", price, features)
     return {"status": "success", "data": price}
+
+
+@app.route("/api/chat", methods=["POST"])
+@auth.login_required
+def chat():
+    """RAG-чат: ищет подходящие объявления и отвечает по их описаниям.
+
+    Haystack импортируется лениво: сервис прогноза цен работает и без Ollama,
+    а внятная ошибка про недоступный чат возвращается только при обращении.
+    """
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {"status": "error", "data": "Тело запроса должно быть JSON-объектом"}, 400
+
+    question = str(data.get("question", "")).strip()
+    if not question:
+        return {"status": "error", "data": "Поле question обязательно"}, 400
+
+    try:
+        try:  # импорт как пакета: `python -m service.app`
+            from . import llm_chat
+        except ImportError:  # запуск как скрипта: `python service/app.py`
+            from service import llm_chat
+    except ImportError as exc:
+        app.logger.error("RAG-чат недоступен, нет зависимостей: %s", exc)
+        return {
+            "status": "error",
+            "data": "RAG-чат недоступен: установите зависимости из requirements.txt "
+                    "(haystack-ai, ollama-haystack)",
+        }, 503
+
+    app.logger.info("Chat question: %s", question)
+    try:
+        result = llm_chat.ask(question)
+    except llm_chat.ChatError as exc:
+        app.logger.warning("Chat error: %s", exc)
+        return {"status": "error", "data": str(exc)}, 503
+
+    app.logger.info("Chat answer: %d символов, фрагментов: %d",
+                    len(result["answer"]), len(result["documents"]))
+    return {"status": "success", "data": result}
 
 
 @app.route("/dashboard")
