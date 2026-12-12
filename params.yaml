@@ -1,0 +1,17 @@
+# Параметры пайплайна DVC. Меняются без правки кода, попадают в dvc.lock.
+preprocess:
+  min_area: 10
+  max_area: 500
+  min_price: 500000
+  max_price: 1000000000
+
+train:
+  model: ridge
+  alpha: 100
+  test_size: 0.2
+  random_state: 42
+  log_target: true
+  cv_folds: 5
+  experiment_name: domclick_price_regression
+  registered_model_name: HousePriceRidge
+  champion_alias: champion

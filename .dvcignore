@@ -1,0 +1,9 @@
+# Каталоги и файлы, которые DVC не сканирует.
+/.venv/
+/.git/
+/mlruns/
+/mlartifacts/
+/.dvcstore/
+__pycache__/
+*.pyc
+service/flask.log

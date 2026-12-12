@@ -1,0 +1,11 @@
+stages:
+  preprocess:
+    cmd: python preprocess.py --data-dir data --out-dir features
+    deps:
+      - preprocess.py
+      - data
+    params:
+      - preprocess
+    outs:
+      - features/raw_features.csv
+      - features/train_features.csv

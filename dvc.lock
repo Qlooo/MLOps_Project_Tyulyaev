@@ -1,0 +1,30 @@
+schema: '2.0'
+stages:
+  preprocess:
+    cmd: python preprocess.py --data-dir data --out-dir features
+    deps:
+    - path: data
+      hash: md5
+      md5: 1656b51d9d99af6170a3e23dffe4f051.dir
+      size: 590521
+      nfiles: 5
+    - path: preprocess.py
+      hash: md5
+      md5: 5d41f67930bff5ae69ac4b4044942e53
+      size: 11429
+    params:
+      params.yaml:
+        preprocess:
+          min_area: 10
+          max_area: 500
+          min_price: 500000
+          max_price: 1000000000
+    outs:
+    - path: features/raw_features.csv
+      hash: md5
+      md5: cead0a4c6c8a0ef7574d10d7199c3c3a
+      size: 4194
+    - path: features/train_features.csv
+      hash: md5
+      md5: e7be9d8c6c9a14f69201042a92240f51
+      size: 5474
