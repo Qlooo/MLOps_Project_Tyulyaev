@@ -11,7 +11,7 @@
                            база описаний для RAG, Ollama, проверки как в CI
         demo.cmd start     запустить сервис (5500), MLflow UI (5000) и Ollama,
                            открыть браузер
-        demo.cmd traffic   отправить тестовые запросы, чтобы ожил дашборд
+        demo.cmd traffic   отправить квартиры из обучающей выборки, чтобы ожил дашборд
         demo.cmd drift     отправить запросы со сдвигом данных (PSI на дашборде)
         demo.cmd check     ruff + pytest, как в GitHub Actions
         demo.cmd stop      остановить всё, что запустил этот скрипт
@@ -185,6 +185,14 @@ function Wait-Http([string]$Url, [int]$Seconds) {
         }
     }
     return $false
+}
+
+function Convert-ToLf([string]$Path) {
+    if (-not (Test-Path $Path)) { return }
+    $text = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+    if ($text.Contains("`r`n")) {
+        [IO.File]::WriteAllText($Path, $text.Replace("`r`n", "`n"), (New-Object Text.UTF8Encoding($false)))
+    }
 }
 
 function Get-FolderSizeMb([string]$Path) {
@@ -526,6 +534,8 @@ function Invoke-Setup {
     Write-Ok "выгрузок в data\: $($xlsx.Count)"
     # --force: пайплайн проходит целиком, и в MLflow появляется свежий запуск с моделью-чемпионом.
     Invoke-Native $dvc @('repro', '--force') 'dvc repro завершился с ошибкой'
+    # DVC на Windows пишет YAML с CRLF; содержимое то же, но git показал бы файлы изменёнными.
+    foreach ($name in @('dvc.lock', 'data.dvc')) { Convert-ToLf (Join-Path $Root $name) }
     Write-Ok 'модель обучена, запуск записан в MLflow (mlflow.db), алиас champion назначен'
 
     Write-Step '5/7 База описаний для RAG-чата'
@@ -627,6 +637,21 @@ function Invoke-Start {
     Write-Info "токен доступа          $(Get-EnvValue 'APP_TOKEN')"
 }
 
+function Get-NormalListings {
+    # Обычный трафик — квартиры из той же выгрузки, на которой училась модель:
+    # распределение совпадает с эталоном, и PSI на дашборде остаётся «stable».
+    $path = Join-Path $Root 'features\raw_features.csv'
+    if (-not (Test-Path $path)) { return @() }
+    $rows = Import-Csv -Path $path -Encoding UTF8 | Where-Object {
+        $area = [double]$_.area; $price = [double]$_.price
+        $area -ge 10 -and $area -le 500 -and $price -ge 500000 -and $price -le 1000000000 -and
+        [int]$_.floor -ge 1 -and [int]$_.floor -le [int]$_.total_floors -and [int]$_.rooms -le 10
+    }
+    return @($rows | Sort-Object { Get-Random } | ForEach-Object {
+            @{ area = [double]$_.area; rooms = [int]$_.rooms; floor = [int]$_.floor; total_floors = [int]$_.total_floors }
+        })
+}
+
 function Invoke-Traffic([switch]$Shifted) {
     $token = Get-EnvValue 'APP_TOKEN'
     $url = "http://127.0.0.1:$ServicePort/api/numbers"
@@ -634,22 +659,27 @@ function Invoke-Traffic([switch]$Shifted) {
         Stop-WithError 'Сервис не запущен: сначала пункт 2 меню (demo.cmd start).'
     }
     $headers = @{ Authorization = "Bearer $token" }
+    $payloads = New-Object System.Collections.Generic.List[hashtable]
+    if ($Shifted) {
+        for ($i = 1; $i -le $Count; $i++) {
+            # Огромные квартиры в высотках: распределение далеко от обучающей выборки.
+            $total = Get-Random -Minimum 35 -Maximum 60
+            $payloads.Add(@{
+                    area         = [math]::Round((Get-Random -Minimum 160.0 -Maximum 320.0), 1)
+                    rooms        = Get-Random -Minimum 4 -Maximum 7
+                    floor        = Get-Random -Minimum 1 -Maximum ($total + 1)
+                    total_floors = $total
+                })
+        }
+    } else {
+        foreach ($item in (Get-NormalListings)) { $payloads.Add($item) }
+        if ($payloads.Count -eq 0) { Stop-WithError 'Нет features\raw_features.csv: сначала пункт 1 меню (demo.cmd setup).' }
+    }
+
     $prices = New-Object System.Collections.Generic.List[double]
     $failed = 0
-    $houseFloors = @(5, 9, 12, 14, 16, 17, 22, 25)
-    for ($i = 1; $i -le $Count; $i++) {
-        if ($Shifted) {
-            # Огромные квартиры в высотках: распределение далеко от обучающей выборки.
-            $area = [math]::Round((Get-Random -Minimum 160.0 -Maximum 320.0), 1)
-            $rooms = Get-Random -Minimum 4 -Maximum 7
-            $total = Get-Random -Minimum 35 -Maximum 60
-        } else {
-            $area = [math]::Round((Get-Random -Minimum 28.0 -Maximum 95.0), 1)
-            $rooms = Get-Random -Minimum 1 -Maximum 4
-            $total = $houseFloors | Get-Random
-        }
-        $floor = Get-Random -Minimum 1 -Maximum ($total + 1)
-        $body = @{ area = $area; rooms = $rooms; floor = $floor; total_floors = $total } | ConvertTo-Json -Compress
+    foreach ($payload in $payloads) {
+        $body = $payload | ConvertTo-Json -Compress
         try {
             $answer = Invoke-Json -Method 'POST' -Url $url -Body $body -Headers $headers
             $prices.Add([double]$answer.data)
@@ -663,7 +693,7 @@ function Invoke-Traffic([switch]$Shifted) {
 
     $kind = 'обычных'
     if ($Shifted) { $kind = 'со сдвигом данных' }
-    Write-Ok "отправлено $Count запросов $kind, ошибок: $failed"
+    Write-Ok "отправлено $($payloads.Count) запросов $kind, ошибок: $failed"
     if ($prices.Count -gt 0) {
         $stats = $prices | Measure-Object -Minimum -Maximum -Average
         Write-Info ("цены: от {0:N0} до {1:N0} руб., в среднем {2:N0}" -f $stats.Minimum, $stats.Maximum, $stats.Average)
@@ -847,10 +877,10 @@ function Show-Menu {
         Write-Host 'Проект MLOps: прогноз стоимости квартиры' -ForegroundColor Cyan
         Write-Host '  1  Развернуть проект (один раз, 5-10 минут)'
         Write-Host '  2  Запустить сервис, MLflow UI и Ollama, открыть браузер'
-        Write-Host "  3  Отправить $Count обычных запросов (оживить дашборд)"
-        Write-Host '  4  Отправить запросы со сдвигом данных (показать дрейф)'
+        Write-Host '  3  Отправить обычные запросы: квартиры из выборки (дашборд оживёт, дрейфа нет)'
+        Write-Host "  4  Отправить $Count запросов со сдвигом данных (показать дрейф)"
         Write-Host '  5  Проверки как в CI: ruff + pytest'
-        Write-Host '  6  Остановить всё'
+        Write-Host '  6  Остановить всё (после этого счётчики и дрейф начнутся с нуля)'
         Write-Host '  0  Выход'
         $choice = Read-Host 'Пункт'
         $map = @{ '1' = 'setup'; '2' = 'start'; '3' = 'traffic'; '4' = 'drift'; '5' = 'check'; '6' = 'stop' }
