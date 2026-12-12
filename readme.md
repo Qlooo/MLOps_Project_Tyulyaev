@@ -128,8 +128,32 @@ python preprocess.py --data-dir data --out-dir features
 
 Параметры очистки данных (диапазоны площади, цены, этажности) вынесены в
 `params.yaml` — меняются без правки кода и фиксируются в `dvc.lock`.
-По умолчанию remote — локальный каталог `.dvcstore/`; для командной работы
-достаточно `dvc remote modify storage url s3://bucket/path`.
+
+### Хранилище DVC (remote)
+
+Remote `storage` — каталог **за пределами папки проекта**: `dvcstore/` рядом
+с ней. В `.dvc/config` путь записан относительно самой папки `.dvc`
+(`../../dvcstore`), поэтому он работает на любом компьютере, где проект и
+хранилище лежат рядом:
+
+```text
+Desktop/
+├── tyulyaev_mlops/      # проект (git)
+└── dvcstore/            # remote DVC: все версии данных и артефактов
+```
+
+```bash
+dvc remote add -d storage ../dvcstore      # так remote был создан (путь от корня проекта)
+dvc remote list                            # показывает абсолютный путь к хранилищу
+dvc push                                   # отправить данные текущей версии в хранилище
+dvc pull                                   # получить их из хранилища
+dvc status --cloud                         # совпадает ли кэш с хранилищем
+```
+
+Если хранилище лежит в другом месте, путь переопределяется только на своей
+машине, без правки репозитория: `dvc remote modify --local storage url D:\dvcstore`.
+Для командной работы тем же способом подключается S3/MinIO:
+`dvc remote modify storage url s3://bucket/path`.
 
 ## Эксперименты и реестр моделей (MLflow)
 

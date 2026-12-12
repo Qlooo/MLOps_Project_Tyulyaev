@@ -24,7 +24,7 @@ mlruns/
 mlartifacts/
 .mlflow/
 
-# Локальный DVC-remote
+# Прежнее место DVC-remote внутри проекта; теперь хранилище — ../dvcstore
 .dvcstore/
 
 # Инструменты

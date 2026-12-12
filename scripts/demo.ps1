@@ -60,6 +60,8 @@ $env:Path = (Join-Path $VenvDir 'Scripts') + ';' + $env:Path
 $EnvFile = Join-Path $Root '.env'
 $EnvExample = Join-Path $Root '.env.example'
 $StateDir = Join-Path $Root '.demo'
+# Хранилище DVC (remote) лежит за пределами папки проекта, рядом с ней: см. .dvc/config.
+$DvcStore = Join-Path (Split-Path -Parent $Root) 'dvcstore'
 
 $PythonVersion = '3.12.10'
 $PythonInstaller = "python-$PythonVersion-amd64.exe"
@@ -523,11 +525,12 @@ function Invoke-Setup {
         Write-Warn 'папки .git нет (проект скачан архивом): включаю режим DVC без git'
         Invoke-Native $dvc @('config', '--local', 'core.no_scm', 'true') 'dvc config'
     }
-    if (Test-Path (Join-Path $Root '.dvcstore')) {
+    if (Test-Path $DvcStore) {
+        Write-Info "хранилище DVC: $DvcStore"
         & $dvc pull
         if ($LASTEXITCODE -ne 0) { Write-Warn 'dvc pull получил не все файлы — недостающее пересчитает dvc repro' }
     } else {
-        Write-Warn 'нет хранилища DVC .dvcstore: возьмите его из комплекта (папка mlops\.dvcstore)'
+        Write-Warn "нет хранилища DVC ${DvcStore}: папка dvcstore из комплекта должна лежать рядом с папкой проекта"
     }
     $xlsx = @(Get-ChildItem -Path (Join-Path $Root 'data') -Filter '*.xlsx' -ErrorAction SilentlyContinue)
     if ($xlsx.Count -eq 0) { Stop-WithError 'В data\ нет выгрузок .xlsx: без них модель не обучить.' }
@@ -750,8 +753,13 @@ function Invoke-Kit {
     Invoke-Native $git.Source @('clone', '--quiet', '--no-hardlinks', '--branch', $branch, $Root, $project) 'git clone'
     $origin = Invoke-Probe $git.Source @('-C', $Root, 'remote', 'get-url', 'origin')
     if ($origin) { Invoke-Native $git.Source @('-C', $project, 'remote', 'set-url', 'origin', $origin) 'git remote' }
-    Copy-Item -Recurse -Force (Join-Path $Root '.dvcstore') (Join-Path $project '.dvcstore')
-    Write-Ok "репозиторий и хранилище DVC: $project"
+    # В комплекте хранилище лежит рядом с mlops\, как и на машине разработки: .dvc/config ссылается на ../../dvcstore.
+    $kitStore = Join-Path $kitRoot 'dvcstore'
+    if ((Resolve-Path $DvcStore).Path -ne $kitStore) {
+        if (Test-Path $kitStore) { Remove-Item -Recurse -Force $kitStore }
+        Copy-Item -Recurse -Force $DvcStore $kitStore
+    }
+    Write-Ok "репозиторий: $project, хранилище DVC: $kitStore"
 
     Write-Step '3/6 Пакеты Python для установки без интернета (wheelhouse)'
     $wheelhouse = Join-Path $kitRoot 'wheelhouse'
@@ -832,7 +840,8 @@ function Write-KitReadme([string]$KitRoot) {
 =============================================================
 
 Состав:
-  mlops\                 репозиторий со всеми ветками и хранилищем DVC (.dvcstore)
+  mlops\                 репозиторий со всеми ветками
+  dvcstore\              хранилище DVC (remote) со всеми версиями данных: лежит рядом с mlops\
   wheelhouse\            пакеты Python для установки без интернета
   python\                установщик Python $PythonVersion (ставится без прав администратора)
   ollama\, ollama_models\  переносная Ollama и модели для чата (если комплект собран с -WithOllama)
