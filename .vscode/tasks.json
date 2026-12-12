@@ -30,6 +30,63 @@
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
     {
+      "label": "Вручную: три консоли (Ollama, MLflow UI, Flask)",
+      "detail": "То же, что «2. Запустить всё», но каждый процесс в своём терминале VS Code с живым логом",
+      "dependsOn": ["Вручную: Ollama из комплекта (11435)", "Вручную: MLflow UI (5000)", "Вручную: сервис Flask (5500)"],
+      "dependsOrder": "parallel",
+      "problemMatcher": []
+    },
+    {
+      "label": "Вручную: MLflow UI (5000)",
+      "detail": "mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\mlflow.exe",
+      "args": ["ui", "--backend-store-uri", "sqlite:///mlflow.db", "--host", "127.0.0.1", "--port", "5000"],
+      "options": { "env": { "MLFLOW_DISABLE_AGENT_HINT": "1" } },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "mlflow",
+        "pattern": { "regexp": "^__no_problems__$" },
+        "background": { "activeBegins": true, "beginsPattern": "MLflow|INFO", "endsPattern": "Uvicorn running on" }
+      },
+      "presentation": { "reveal": "always", "panel": "dedicated", "group": "manual" }
+    },
+    {
+      "label": "Вручную: сервис Flask (5500)",
+      "detail": "python service/app.py --port 5500 — в логе видно каждый запрос",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": ["service\\app.py", "--port", "5500"],
+      "options": { "env": { "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8" } },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "flask",
+        "pattern": { "regexp": "^__no_problems__$" },
+        "background": { "activeBegins": true, "beginsPattern": "INFO", "endsPattern": "Running on http" }
+      },
+      "presentation": { "reveal": "always", "panel": "dedicated", "group": "manual" }
+    },
+    {
+      "label": "Вручную: Ollama из комплекта (11435)",
+      "detail": "ollama serve из папки комплекта, модели из ollama_models — для RAG-чата",
+      "type": "process",
+      "command": "${workspaceFolder}\\..\\ollama\\ollama.exe",
+      "args": ["serve"],
+      "options": {
+        "env": {
+          "OLLAMA_HOST": "127.0.0.1:11435",
+          "OLLAMA_MODELS": "${workspaceFolder}\\..\\ollama_models"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "ollama",
+        "pattern": { "regexp": "^__no_problems__$" },
+        "background": { "activeBegins": true, "beginsPattern": ".", "endsPattern": "Listening on" }
+      },
+      "presentation": { "reveal": "always", "panel": "dedicated", "group": "manual" }
+    },
+    {
       "label": "Открыть форму прогноза (5500)",
       "type": "process",
       "command": "powershell",
