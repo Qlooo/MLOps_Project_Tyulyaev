@@ -16,18 +16,24 @@ import sqlite3
 import time
 from logging.config import dictConfig
 
-from flask import Flask, Response, g, render_template, request
-from flask_cors import CORS
-from flask_httpauth import HTTPTokenAuth
+if __package__ in (None, ""):  # запуск как скрипта: `python service/app.py`
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from flask import Flask, Response, g, render_template, request  # noqa: E402
+from flask_cors import CORS  # noqa: E402
+from flask_httpauth import HTTPTokenAuth  # noqa: E402
 
 try:  # импорт как пакета: `python -m service.app`, pytest, WSGI
     from . import monitoring
     from . import predict as prediction_models
     from .config import PROJECT_ROOT, get
 except ImportError:  # запуск как скрипта: `python service/app.py`
-    import monitoring
-    import predict as prediction_models
-    from config import PROJECT_ROOT, get
+    from service import monitoring
+    from service import predict as prediction_models
+    from service.config import PROJECT_ROOT, get
 
 dictConfig(
     {
@@ -240,7 +246,7 @@ def chat():
         try:  # импорт как пакета: `python -m service.app`
             from . import llm_chat
         except ImportError:  # запуск как скрипта: `python service/app.py`
-            import llm_chat
+            from service import llm_chat
     except ImportError as exc:
         app.logger.error("RAG-чат недоступен, нет зависимостей: %s", exc)
         return {
