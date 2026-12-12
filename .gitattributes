@@ -3,6 +3,10 @@
 # (git переписывает их в CRLF, и md5 не совпадает с dvc.lock).
 * text=auto eol=lf
 
+# cmd.exe с LF-окончаниями ошибается в метках и переходах — для .cmd/.bat только CRLF
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
 # Бинарные файлы: сравнение и перевод строк к ним не применяются
 *.png binary
 *.jpg binary

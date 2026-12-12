@@ -30,6 +30,12 @@ DEFAULT_EMBED_MODEL = "nomic-embed-text"
 DEFAULT_LLM_MODEL = "qwen3:8b"
 DEFAULT_TOP_K = 5
 MAX_TOP_K = 20
+#: Сколько секунд ждать ответа Ollama. На компьютере без видеокарты модель
+#: отвечает заметно дольше, поэтому значение больше стандартных 120 с Haystack.
+DEFAULT_TIMEOUT = 300
+#: Сколько Ollama держит модель в памяти после запроса: без этого первый вопрос
+#: после паузы снова ждёт загрузку модели с диска.
+DEFAULT_KEEP_ALIVE = "30m"
 
 SYSTEM_PROMPT = (
     "Ты — ассистент по подбору квартир. Отвечай по-русски, кратко и по делу, "
@@ -59,12 +65,18 @@ def settings() -> dict[str, Any]:
         top_k = int(get("RAG_TOP_K", str(DEFAULT_TOP_K)))
     except (TypeError, ValueError):
         top_k = DEFAULT_TOP_K
+    try:
+        timeout = float(get("OLLAMA_TIMEOUT", str(DEFAULT_TIMEOUT)))
+    except (TypeError, ValueError):
+        timeout = DEFAULT_TIMEOUT
     return {
         "db_path": get("LISTINGS_DB_PATH", DEFAULT_DB_PATH),
         "ollama_url": get("OLLAMA_URL", DEFAULT_OLLAMA_URL),
         "embed_model": get("OLLAMA_EMBED_MODEL", DEFAULT_EMBED_MODEL),
         "llm_model": get("OLLAMA_LLM_MODEL", DEFAULT_LLM_MODEL),
         "top_k": max(1, min(top_k, MAX_TOP_K)),
+        "timeout": timeout if timeout > 0 else DEFAULT_TIMEOUT,
+        "keep_alive": get("OLLAMA_KEEP_ALIVE", DEFAULT_KEEP_ALIVE),
     }
 
 
@@ -182,7 +194,11 @@ class RagEngine:
 
         store = InMemoryDocumentStore(embedding_similarity_function="cosine")
         document_embedder = OllamaDocumentEmbedder(
-            model=cfg["embed_model"], url=cfg["ollama_url"], progress_bar=False
+            model=cfg["embed_model"],
+            url=cfg["ollama_url"],
+            timeout=cfg["timeout"],
+            keep_alive=cfg["keep_alive"],
+            progress_bar=False,
         )
         writer = DocumentWriter(document_store=store, policy=DuplicatePolicy.OVERWRITE)
         index = Pipeline()
@@ -193,13 +209,20 @@ class RagEngine:
 
         self._store = store
         self._documents = documents
-        self._text_embedder = OllamaTextEmbedder(model=cfg["embed_model"], url=cfg["ollama_url"])
+        self._text_embedder = OllamaTextEmbedder(
+            model=cfg["embed_model"],
+            url=cfg["ollama_url"],
+            timeout=cfg["timeout"],
+            keep_alive=cfg["keep_alive"],
+        )
         self._text_embedder.warm_up()
         self._retriever = InMemoryEmbeddingRetriever(document_store=store, top_k=self._top_k)
         self._generator = OllamaChatGenerator(
             model=cfg["llm_model"],
             url=cfg["ollama_url"],
             generation_kwargs={"temperature": 0.2},
+            timeout=cfg["timeout"],
+            keep_alive=cfg["keep_alive"],
         )
         logger.info("RAG-индекс построен: %d описаний, top_k=%d", len(documents), self._top_k)
 
