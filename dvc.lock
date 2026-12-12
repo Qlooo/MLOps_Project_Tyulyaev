@@ -5,9 +5,9 @@ stages:
     deps:
     - path: data
       hash: md5
-      md5: 57c4a8945c739274a0bfc3410dd0db36.dir
-      size: 421961
-      nfiles: 3
+      md5: 1656b51d9d99af6170a3e23dffe4f051.dir
+      size: 590521
+      nfiles: 5
     - path: preprocess.py
       hash: md5
       md5: 5d41f67930bff5ae69ac4b4044942e53
@@ -22,19 +22,19 @@ stages:
     outs:
     - path: features/raw_features.csv
       hash: md5
-      md5: b00e2d221c276ba5151419547028b12c
-      size: 3150
+      md5: cead0a4c6c8a0ef7574d10d7199c3c3a
+      size: 4194
     - path: features/train_features.csv
       hash: md5
-      md5: 4a008bc7119ff20f29593a3896b87f54
-      size: 4123
+      md5: e7be9d8c6c9a14f69201042a92240f51
+      size: 5474
   train:
     cmd: python train.py
     deps:
     - path: features/train_features.csv
       hash: md5
-      md5: 4a008bc7119ff20f29593a3896b87f54
-      size: 4123
+      md5: e7be9d8c6c9a14f69201042a92240f51
+      size: 5474
     - path: service/config.py
       hash: md5
       md5: 7eeac89e9b5912bf212377ecd78f31c0
@@ -58,17 +58,17 @@ stages:
     outs:
     - path: models/champion.pkl
       hash: md5
-      md5: 929fb92e55421fa565f1f9d3c4b54338
+      md5: 189de2188dff6ae3edf8e3bfac4b7b48
       size: 2365
     - path: reports/metrics.json
       hash: md5
-      md5: d0c55ec9459a60a5eb6aeccc5bd195b8
-      size: 580
+      md5: c291edd5b157f331e8e8ce89634f7c95
+      size: 574
     - path: reports/predictions.csv
       hash: md5
-      md5: 2ed470184ae2c2440b7ce6d905e5b03e
-      size: 996
+      md5: beb834981dc12a08c2c0e4f81c0d310c
+      size: 1290
     - path: reports/reference_stats.json
       hash: md5
-      md5: f67be6d6ebf1a68f54cc6d00d8621a04
-      size: 1861
+      md5: 2596b967ae54cd2c9b059a98067e49ed
+      size: 1931
