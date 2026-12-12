@@ -1,0 +1,32 @@
+{
+  // Интерпретатор и тесты — из .venv проекта, чтобы задачи и отладка
+  // использовали те же пакеты, что demo.cmd (Python 3.12).
+  "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+  "python.terminal.activateEnvironment": true,
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  "python.testing.pytestArgs": ["tests"],
+  "python.analysis.extraPaths": ["${workspaceFolder}"],
+
+  // Файлы проекта в UTF-8 и с LF: так их видят ruff, git и GitHub.
+  "files.encoding": "utf8",
+  "files.eol": "\n",
+  "files.trimTrailingWhitespace": true,
+  "files.insertFinalNewline": true,
+
+  // Стиль проверяет ruff — он же показывает замечания в редакторе.
+  "[python]": {
+    "editor.defaultFormatter": "charliermarsh.ruff",
+    "editor.formatOnSave": false
+  },
+  "ruff.organizeImports": true,
+
+  "terminal.integrated.defaultProfile.windows": "PowerShell",
+  "search.exclude": {
+    "**/.venv": true,
+    "**/data": true,
+    "**/features": true,
+    "**/models": true,
+    "**/mlruns": true
+  }
+}
