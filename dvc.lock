@@ -58,11 +58,11 @@ stages:
     outs:
     - path: models/champion.pkl
       hash: md5
-      md5: 2701044cd3ece1858c95a61c742a4716
+      md5: 189de2188dff6ae3edf8e3bfac4b7b48
       size: 2365
     - path: reports/metrics.json
       hash: md5
-      md5: 96474a15f65610cc95b6a6158b0cd859
+      md5: c291edd5b157f331e8e8ce89634f7c95
       size: 574
     - path: reports/predictions.csv
       hash: md5
