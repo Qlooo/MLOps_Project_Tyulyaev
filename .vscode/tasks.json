@@ -1,14 +1,15 @@
 {
   // Задачи повторяют demo.cmd и добавляют шаги DVC и RAG.
   // Запуск: Ctrl+Shift+P → «Tasks: Run Task» или меню «Терминал → Запустить задачу».
+  // Команды идут напрямую в powershell (без cmd), т.к. на некоторых машинах cmd отключён политикой.
   "version": "2.0.0",
   "tasks": [
     {
       "label": "1. Развернуть проект (setup)",
       "detail": "Python 3.12, .venv, пакеты, данные из DVC, обучение и MLflow, векторная база, ruff и pytest",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", "demo.cmd", "setup"],
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\demo.ps1", "setup"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
@@ -16,16 +17,16 @@
       "label": "2. Запустить всё: сервис и MLflow",
       "detail": "Flask на 5500, MLflow UI на 5000, Ollama; откроется браузер",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", "demo.cmd", "start"],
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\demo.ps1", "start"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
     {
       "label": "3. Остановить всё",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", "demo.cmd", "stop"],
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\demo.ps1", "stop"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
@@ -111,8 +112,8 @@
       "label": "4. Обычный трафик (дашборд)",
       "detail": "Запросы с квартирами из обучающей выборки: дрейфа нет, счётчики растут",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", "demo.cmd", "traffic"],
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\demo.ps1", "traffic"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
@@ -120,24 +121,24 @@
       "label": "5. Дрейф данных (PSI)",
       "detail": "Запросы со сдвигом распределения: PSI на дашборде уходит из stable",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", "demo.cmd", "drift"],
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\demo.ps1", "drift"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
     {
       "label": "6. Проверки как в CI (ruff + pytest)",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", "demo.cmd", "check"],
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\demo.ps1", "check"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
     {
       "label": "DVC: пересобрать пайплайн (repro)",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", ".venv\\Scripts\\dvc.exe", "repro", "--force"],
+      "command": "${workspaceFolder}\\.venv\\Scripts\\dvc.exe",
+      "args": ["repro", "--force"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
@@ -145,7 +146,7 @@
       "label": "DVC: данные v1 (3 выгрузки) и переобучение",
       "type": "process",
       "command": "powershell",
-      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\\use_data.ps1", "-Version", "v1", "-Repro"],
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\use_data.ps1", "-Version", "v1", "-Repro"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
@@ -153,7 +154,7 @@
       "label": "DVC: данные v2 (5 выгрузок) и переобучение",
       "type": "process",
       "command": "powershell",
-      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "scripts\\use_data.ps1", "-Version", "v2", "-Repro"],
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\use_data.ps1", "-Version", "v2", "-Repro"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
@@ -161,8 +162,8 @@
       "label": "RAG: база описаний и векторная база",
       "detail": "extract_descriptions.py: тексты объявлений и их эмбеддинги в features/listings.db",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", ".venv\\Scripts\\python.exe", "extract_descriptions.py"],
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": ["extract_descriptions.py"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     },
@@ -170,8 +171,8 @@
       "label": "RAG: оценка качества поиска",
       "detail": "HitRate@k, MRR и соблюдение ограничений, отчёт в reports/rag_eval.json",
       "type": "process",
-      "command": "cmd",
-      "args": ["/c", ".venv\\Scripts\\python.exe", "scripts\\evaluate_rag.py"],
+      "command": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+      "args": ["scripts\\evaluate_rag.py"],
       "problemMatcher": [],
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true }
     }
