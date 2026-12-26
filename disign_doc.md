@@ -122,7 +122,7 @@ domclick.ru: площади, числу комнат, этажу и этажно
 | Трекинг и реестр | MLflow | Параметры, метрики, артефакты, версии моделей, alias `champion` |
 | Сервис | Flask + flask-httpauth | API прогноза, веб-форма, журнал прогнозов |
 | Мониторинг | `service/monitoring.py` | Задержки, ошибки, PSI, `/metrics` для Prometheus, дашборд |
-| RAG-чат | Haystack 2.x + Ollama, sqlite-vec | Поиск по описаниям объявлений и ответ локальной LLM |
+| RAG-чат | Haystack 3 (`haystack-ai`) + Ollama, sqlite-vec | Поиск по описаниям объявлений и ответ локальной LLM |
 | CI/CD | GitHub Actions | Линтер и тесты на каждый push и pull request |
 | Оценка RAG | `scripts/evaluate_rag.py` | HitRate@k, MRR, соблюдение ограничений |
 
