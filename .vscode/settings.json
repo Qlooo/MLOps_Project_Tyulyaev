@@ -2,6 +2,9 @@
   // Интерпретатор и тесты — из .venv проекта, чтобы задачи и отладка
   // использовали те же пакеты, что demo.cmd (Python 3.12).
   "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+  // Jedi встроен в расширение Python. Pylance на старом VS Code (1.118) падает
+  // при проверке лицензии; на VS Code 1.142+ можно вернуть "Pylance".
+  "python.languageServer": "Jedi",
   "python.terminal.activateEnvironment": true,
   "python.testing.pytestEnabled": true,
   "python.testing.unittestEnabled": false,
